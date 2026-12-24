@@ -269,3 +269,19 @@ h2.section{font-family:var(--font-display);margin:1.5rem 0 0;font-size:1.125rem;
 @keyframes pawn-bounce{0%,100%{margin-top:0}50%{margin-top:-6px}}
 .pawn-bounce{animation:pawn-bounce .7s ease-in-out infinite}
 @media(prefers-reduced-motion:reduce){.pop-in,.floaty,.confetti-piece,.pulse-dot,.dice-shake,.call-pulse,.call-ring,.pawn-bounce{animation:none}}
+.call-notify-wrap,.call-join-wrap{position:fixed;left:0;right:0;top:0;z-index:60;padding:.5rem .75rem 0;display:flex;justify-content:center}
+.call-notify,.call-join{width:100%;max-width:34rem;background:#17212b;color:#fff;border-radius:1.25rem;padding:.85rem 1rem;box-shadow:0 16px 40px rgba(0,0,0,.45);animation:call-slide .35s ease}
+@keyframes call-slide{from{transform:translateY(-120%);opacity:0}to{transform:none;opacity:1}}
+.call-notify-main{display:flex;align-items:center;gap:.75rem}
+.call-notify-btns{display:flex;gap:.75rem;margin-top:.75rem}
+.call-notify-decline,.call-notify-accept{flex:1;border-radius:999px;padding:.8rem;font-weight:800;color:#fff}
+.call-notify-decline{background:#e63b47}.call-notify-accept{background:#1d9e57}
+.call-bell{font-size:1.3rem;padding:.4rem}
+.call-join{display:flex;align-items:center;gap:.75rem;font-weight:700}
+.call-join-btn{margin-left:auto;background:#1d9e57;color:#fff;border-radius:999px;padding:.65rem 1.1rem;font-weight:800;white-space:nowrap}
+.call-bar-mute{display:flex;height:2.75rem;width:2.75rem;flex-shrink:0;align-items:center;justify-content:center;border-radius:999px;background:rgba(255,255,255,.22);color:#fff}
+@media(min-width:900px){
+ .call-notify-wrap,.call-join-wrap{left:auto;right:1rem;top:auto;bottom:1rem;padding:0}
+ .call-notify,.call-join{width:22rem}
+ .call-bar-wrap{left:auto;right:1rem;top:auto;bottom:1rem;width:24rem;padding:0}
+}
