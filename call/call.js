@@ -1,5 +1,6 @@
 /* Telegram-style group voice/video call — preview call/CallUI.tsx + icons.tsx
-   + tones.ts, over PeerJS mesh WebRTC. Slow-connection tuning kept:
+   + tones.ts, native WebRTC mesh, SDP/ICE signalled via Firestore.
+   Slow-connection tuning kept:
    Opus FEC/DTX + 32kbps audio cap, adaptive video bitrate, low-res camera. */
 import {esc} from '../js/config.js';
 
@@ -73,7 +74,8 @@ export class CallManager {
     this.muted = false; this.camOn = true; this.facing = 'user';
     this.callerIdx = null; this.flash = ''; this.stopTone = null;
     this.timer = null; this.speakTimer = null; this.analysers = new Map();
-    transport.onIncomingCall = call => this._incoming(call);
+    this.pendingOffers = new Map(); this.iceQueue = new Map();
+    this.available = null; this.inGame = false;
   }
   get busy() { return this.state !== 'idle'; }
   _changed() { this.onChange?.(); }
@@ -87,7 +89,7 @@ export class CallManager {
   /* Cap bitrates so calls stay clear on slow networks instead of freezing. */
   _cap(call) {
     try {
-      call.peerConnection?.getSenders().forEach(sender => {
+      (call.pc || call.peerConnection)?.getSenders().forEach(sender => {
         const p = sender.getParameters();
         p.encodings = p.encodings?.length ? p.encodings : [{}];
         if (sender.track?.kind === 'audio') p.encodings[0].maxBitrate = 32000;
@@ -99,8 +101,9 @@ export class CallManager {
       });
     } catch { /* best-effort */ }
   }
+  setInGame(v) { this.inGame = v; if (v && this.state === 'active' && !this.min) { this.min = true; this.render(); } }
   async start(video) {
-    this.video = video; this.state = 'calling'; this.min = false;
+    this.video = video; this.state = 'calling'; this.min = this.inGame; this.available = null;
     this.participants = new Set([this.myIdx]);
     this.render(); this._changed();
     this.stream = await this._media(video);
@@ -114,29 +117,58 @@ export class CallManager {
     this.video = video;
     this.stream = await this._media(video);
     this.camOn = video; this.muted = false;
-    this.state = 'active'; this.startedAt = Date.now(); this.min = false;
+    this.state = 'active'; this.startedAt = Date.now(); this.min = this.inGame; this.available = null;
     this.participants.add(this.myIdx);
     if (this.callerIdx !== null) this.participants.add(this.callerIdx);
     this.render(); this._tick(); this._changed();
+    for (const [uid, sdp] of this.pendingOffers) this._answerOffer(uid, sdp);
+    this.pendingOffers.clear();
     for (const pl of this.getPlayers())
-      if (pl.peerId && pl.peerId !== this.t.myPeerId) this._dial(pl.peerId);
+      if (pl.peerId && pl.peerId !== this.t.myPeerId &&
+          !this.calls.has(pl.peerId)) this._dial(pl.peerId);
   }
-  _dial(peerId) {
+  _pc(peerId) {
+    let entry = this.calls.get(peerId);
+    if (entry) return entry;
+    const pc = new RTCPeerConnection({iceServers: [
+      {urls: 'stun:stun.l.google.com:19302'},
+      {urls: 'stun:stun1.l.google.com:19302'},
+      {urls: 'stun:stun.cloudflare.com:3478'},
+    ]});
+    entry = {pc, peerConnection: pc, peer: peerId, close: () => pc.close()};
+    this.calls.set(peerId, entry);
+    this.stream?.getTracks().forEach(t => pc.addTrack(t, this.stream));
+    pc.ontrack = e => this._remote(peerId, e.streams[0]);
+    pc.onicecandidate = e => {
+      if (e.candidate) this.sendSignal({type: 'rtc-ice', to: peerId,
+        from: this.myIdx, candidate: e.candidate.toJSON()});
+    };
+    pc.onconnectionstatechange = () => {
+      if (['closed', 'failed', 'disconnected'].includes(pc.connectionState)) {
+        this.calls.delete(peerId); this.remoteStreams.delete(peerId); this.render();
+      }
+    };
+    this._cap(entry);
+    return entry;
+  }
+  async _dial(peerId) {
     if (this.calls.has(peerId) || !this.stream) return;
-    const call = this.t.call(peerId, this.stream);
-    if (!call) return;
-    this.calls.set(peerId, call);
-    call.on('stream', s => this._remote(peerId, s));
-    call.on('close', () => { this.calls.delete(peerId); this.remoteStreams.delete(peerId); this.render(); });
-    this._cap(call);
+    const entry = this._pc(peerId);
+    const offer = await entry.pc.createOffer();
+    await entry.pc.setLocalDescription(offer);
+    this.sendSignal({type: 'rtc-offer', to: peerId, from: this.myIdx,
+      sdp: entry.pc.localDescription.toJSON()});
   }
-  async _incoming(call) {
-    if (!this.stream) { this.pending = call; return; }
-    call.answer(this.stream);
-    this.calls.set(call.peer, call);
-    call.on('stream', s => this._remote(call.peer, s));
-    call.on('close', () => { this.calls.delete(call.peer); this.remoteStreams.delete(call.peer); this.render(); });
-    this._cap(call);
+  async _answerOffer(peerId, sdp) {
+    const entry = this._pc(peerId);
+    await entry.pc.setRemoteDescription(sdp);
+    for (const c of this.iceQueue.get(peerId) ?? [])
+      await entry.pc.addIceCandidate(c).catch(() => {});
+    this.iceQueue.delete(peerId);
+    const answer = await entry.pc.createAnswer();
+    await entry.pc.setLocalDescription(answer);
+    this.sendSignal({type: 'rtc-answer', to: peerId, from: this.myIdx,
+      sdp: entry.pc.localDescription.toJSON()});
   }
   _remote(peerId, stream) {
     this.remoteStreams.set(peerId, stream);
@@ -146,9 +178,41 @@ export class CallManager {
     this.render();
   }
   onSignal(msg) {
-    if (msg.type === 'call-invite' && msg.from !== this.myIdx && this.state === 'idle') this._ring(msg);
+    if (msg.type === 'rtc-offer' && msg.to === this.t.myPeerId) {
+      const fromUid = this.getPlayers()[msg.from]?.peerId;
+      if (!fromUid) return;
+      if (this.stream && this.state === 'active') this._answerOffer(fromUid, msg.sdp);
+      else this.pendingOffers.set(fromUid, msg.sdp);
+      return;
+    }
+    if (msg.type === 'rtc-answer' && msg.to === this.t.myPeerId) {
+      const fromUid = this.getPlayers()[msg.from]?.peerId;
+      const entry = fromUid && this.calls.get(fromUid);
+      if (entry) entry.pc.setRemoteDescription(msg.sdp).then(async () => {
+        for (const c of this.iceQueue.get(fromUid) ?? [])
+          await entry.pc.addIceCandidate(c).catch(() => {});
+        this.iceQueue.delete(fromUid);
+      }).catch(() => {});
+      return;
+    }
+    if (msg.type === 'rtc-ice' && msg.to === this.t.myPeerId) {
+      const fromUid = this.getPlayers()[msg.from]?.peerId;
+      if (!fromUid) return;
+      const entry = this.calls.get(fromUid);
+      if (entry?.pc.remoteDescription) entry.pc.addIceCandidate(msg.candidate).catch(() => {});
+      else this.iceQueue.set(fromUid,
+        [...(this.iceQueue.get(fromUid) ?? []), msg.candidate]);
+      return;
+    }
+    if (msg.type === 'call-invite' && msg.from !== this.myIdx && this.state === 'idle') {
+      if (this.available) { this.available.participants.add(msg.from); this.render(); }
+      else this._ring(msg);
+    }
     else if (msg.type === 'call-invite' && this.state === 'active') {
       this.participants.add(msg.from); this.render();
+    }
+    if (msg.type === 'call-accepted' && this.state === 'idle' && this.available) {
+      this.available.participants.add(msg.from); this.render();
     }
     if (msg.type === 'call-accepted' && this.state === 'active') {
       this.participants.add(msg.from);
@@ -158,6 +222,8 @@ export class CallManager {
     }
     if (msg.type === 'call-declined') this._flash('Call declined');
     if (msg.type === 'call-left') {
+      this.available?.participants.delete(msg.from);
+      if (this.available && this.available.participants.size === 0) this.available = null;
       this.participants.delete(msg.from);
       const pl = this.getPlayers()[msg.from];
       if (pl?.peerId) {
@@ -173,6 +239,12 @@ export class CallManager {
     this.participants = new Set([msg.from]);
     try { navigator.vibrate?.([300, 150, 300, 150, 300]); } catch { /* best-effort */ }
     this.stopTone = startTone('incoming');
+    try {
+      if (window.Notification?.permission === 'granted') {
+        const names = this._names();
+        new Notification(`${names[msg.from] ?? 'Friend'} is calling`, {body: `Incoming ${msg.video ? 'video' : 'voice'} call — tap to join`, tag: 'xo-call'});
+      }
+    } catch {}
     this.render(); this._changed();
   }
   _flash(text) {
@@ -256,6 +328,19 @@ export class CallManager {
   }
   render() {
     if (this.state === 'idle') {
+      if (this.available?.participants.size) {
+        const names = this._names();
+        const inCall = [...this.available.participants].sort((a,b)=>a-b);
+        this.root.innerHTML = `<div class="call-join-wrap"><div class="call-join" role="status">
+          <span>📞 ${inCall.length}/${names.length} in the call — join everyone in one call</span>
+          <button type="button" id="call-join" class="call-join-btn">Join call</button></div></div>`;
+        this.root.querySelector('#call-join')?.addEventListener('click', async () => {
+          try { await this.accept(this.available.video);
+            this.sendSignal({type: 'call-accepted', from: this.myIdx});
+          } catch { this._flash('Allow microphone/camera'); this._teardown(); this.render(); }
+        });
+        return;
+      }
       this.root.innerHTML = this.flash
         ? `<div class="call-flash" role="status"><p>📞 ${esc(this.flash)}</p></div>` : '';
       return;
@@ -278,7 +363,25 @@ export class CallManager {
         ? `<audio autoplay playsinline class="call-audio" data-remote-audio="${esc(pl.peerId)}"></audio>` : '';
     }).join('');
 
-    if (this.min && this.state !== 'ringing') {
+    if (this.state === 'ringing') {
+      const inCall = participants;
+      const group = names.length > 2;
+      this.root.innerHTML = `<div class="call-notify-wrap"><div class="call-notify" role="alertdialog" aria-label="Incoming call">
+        <div class="call-notify-main">
+          <span class="call-bar-avatar" style="background:${GRADIENTS[(this.callerIdx ?? 0) % 4]}">${esc((callerName).trim()[0]?.toUpperCase() ?? '?')}</span>
+          <span class="call-bar-text"><span class="call-bar-title">${group ? `Group ${this.video ? 'video' : 'voice'} call` : esc(callerName)}</span>
+          <span class="call-bar-sub">${inCall.map(i=>esc(names[i] ?? 'Player')).join(', ')} ${inCall.length===1?'is':'are'} in the call · ${inCall.length}/${names.length}</span></span>
+          ${window.Notification && Notification.permission === 'default'
+            ? '<button type="button" id="call-bell" class="call-bell" aria-label="Turn on call notifications">🔔</button>' : ''}
+        </div>
+        <div class="call-notify-btns">
+          <button type="button" id="call-decline" class="call-notify-decline">Decline</button>
+          <button type="button" id="call-accept" class="call-notify-accept call-pulse">${group ? 'Join call' : 'Accept'}</button>
+        </div></div></div>`;
+      this._wire();
+      return;
+    }
+    if (this.min) {
       this.root.innerHTML = `${audioEls}<div class="call-bar-wrap"><div class="call-bar">
         <button type="button" id="call-open" class="call-bar-main" aria-label="Return to call with ${esc(title)}">
           <span class="call-bar-avatars" aria-hidden="true">${(others.length ? others : [this.myIdx]).slice(0, 3)
@@ -289,6 +392,7 @@ export class CallManager {
           </span>
         </button>
         ${signalIcon('good')}
+        <button type="button" id="call-mute" class="call-bar-mute" aria-label="${this.muted ? 'Unmute' : 'Mute'}">${micIcon(this.muted)}</button>
         <button type="button" id="call-end" class="call-bar-end" aria-label="End call">${phoneIcon(true)}</button>
       </div></div>`;
     } else {
@@ -367,6 +471,10 @@ export class CallManager {
   _wire() {
     const q = id => this.root.querySelector(id);
     q('#call-end')?.addEventListener('click', () => this.end());
+    q('#call-bell')?.addEventListener('click', async () => {
+      try { await Notification.requestPermission(); } catch {}
+      this.render();
+    });
     q('#call-min')?.addEventListener('click', () => { this.min = true; this.render(); });
     q('#call-open')?.addEventListener('click', () => { this.min = false; this.render(); });
     q('#call-mute')?.addEventListener('click', () => {
@@ -387,7 +495,7 @@ export class CallManager {
             frameRate: {ideal: 20, max: 24}}});
         const track = fresh.getVideoTracks()[0];
         const old = this.stream.getVideoTracks()[0];
-        this.calls.forEach(c => c.peerConnection?.getSenders()
+        this.calls.forEach(c => (c.pc || c.peerConnection)?.getSenders()
           .find(s => s.track?.kind === 'video')?.replaceTrack(track).catch(() => {}));
         if (old) { this.stream.removeTrack(old); old.stop(); }
         this.stream.addTrack(track);
@@ -405,19 +513,13 @@ export class CallManager {
       this.stopTone?.(); this.stopTone = null;
       try {
         await this.accept(this.video);
-        if (this.pending) {
-          this.pending.answer(this.stream);
-          this.calls.set(this.pending.peer, this.pending);
-          this.pending.on('stream', s => this._remote(this.pending.peer, s));
-          this._cap(this.pending);
-          this.pending = null;
-        }
         this.sendSignal({type: 'call-accepted', from: this.myIdx});
       } catch { this._flash('Allow microphone/camera'); this._teardown(); this.render(); }
     });
     q('#call-decline')?.addEventListener('click', () => {
       this.stopTone?.(); this.stopTone = null;
-      this.state = 'idle'; this.root.innerHTML = '';
+      this.available = {video: this.video, participants: new Set(this.participants)};
+      this.state = 'idle'; this.render();
       this.sendSignal({type: 'call-declined', from: this.myIdx});
       this._changed();
     });
