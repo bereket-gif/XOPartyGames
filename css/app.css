@@ -60,6 +60,8 @@ h2.section{font-family:var(--font-display);margin:1.5rem 0 0;font-size:1.125rem;
 .join-btn{font-family:var(--font-display);flex-shrink:0;border-radius:1rem;background:var(--guest);color:#fff;padding:.75rem 1.5rem;font-size:1.25rem;font-weight:800;box-shadow:0 6px 0 rgba(0,0,0,.3);transition:transform .1s,box-shadow .1s}
 .join-btn:active:not(:disabled){transform:translateY(4px);box-shadow:none}
 .join-btn:disabled{opacity:.6}
+.home-notice{margin-top:1rem;display:flex;align-items:center;gap:.5rem;border-radius:1rem;background:color-mix(in srgb,var(--host) 15%,transparent);padding:.75rem 1rem;font-weight:700;color:var(--host)}
+.home-notice span{flex:1}.home-notice button{flex-shrink:0;border-radius:.5rem;padding:.25rem .5rem;font-weight:800;color:inherit}
 .error{margin-top:1rem;border-radius:1rem;background:color-mix(in srgb,var(--host) 15%,transparent);padding:.75rem 1rem;text-align:center;font-weight:700;color:var(--host)}
 /* party header + scoreboard */
 .party-head{display:flex;align-items:center;justify-content:space-between;gap:.5rem;padding-top:.75rem}
