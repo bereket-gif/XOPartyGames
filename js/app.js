@@ -105,6 +105,7 @@ function statusHtml() {
 }
 function render() {
   if (!party) return renderHome();
+  callMgr?.setInGame(party.phase !== 'lobby');
   if (party.phase === 'lobby') {
     app.innerHTML = partyHeader(party, myIdx,
         {copied, confirmLeave, callBusy: callMgr?.busy}) +
