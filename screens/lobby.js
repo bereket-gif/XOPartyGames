@@ -38,9 +38,7 @@ export function lobbyScreen(party, myIdx, {copied, callBusy, error}) {
         <button type="button" data-action="call-video" class="call-btn video"
           aria-label="${party.max > 2 ? 'Group video call everyone' : 'Video call'}">📹 ${party.max > 2 ? 'Group video call' : 'Video call'}</button>
       </div>
-      <p class="hint bold">${party.max > 2
-        ? 'Call everyone before you start — the group call keeps going while you play.'
-        : 'Call before you start — the call keeps going while you play.'}</p>` : ''}
+` : ''}
 
     <h2 class="section">${isHost ? 'Choose the game' : 'Game'}</h2>
     <div class="card-grid" role="radiogroup" aria-label="Choose a game">
