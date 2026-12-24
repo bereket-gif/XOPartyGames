@@ -23,7 +23,7 @@ function confetti() {
   }).join('')}</div>`;
 }
 
-/* opts: {mode, copied, confirmLeave, callBusy, error, statusHtml, subHtml, finished, canChange} */
+/* opts: {mode, isHost, closing, copied, confirmLeave, callBusy, error, statusHtml, subHtml, finished, canChange} */
 export function gameScreen(party, myIdx, boardHtml, opts) {
   const s = party.gs;
   const finished = opts.finished;
@@ -39,11 +39,14 @@ export function gameScreen(party, myIdx, boardHtml, opts) {
         aria-label="${party.players.length > 2 ? 'Group voice call everyone' : 'Voice call'}">📞</button>
       <button type="button" data-action="call-video" class="icon-call video"
         aria-label="${party.players.length > 2 ? 'Group video call everyone' : 'Video call'}">📹</button>` : '';
+  const host = opts.mode === 'online' && opts.isHost;
   const leave = opts.confirmLeave
     ? `<span class="leave-confirm">
-         <button type="button" data-action="leave-yes" class="leave-yes">${opts.mode === 'local' ? 'Exit?' : 'Leave?'}</button>
-         <button type="button" data-action="leave-stay" class="leave-stay">Stay</button></span>`
-    : `<button type="button" data-action="leave" class="leave-btn">${opts.mode === 'local' ? 'Exit' : 'Leave'}</button>`;
+         <button type="button" data-action="leave-yes" class="leave-yes" ${opts.closing ? 'disabled' : ''}
+           aria-label="${host ? 'Yes, close the game for everyone' : opts.mode === 'local' ? 'Yes, exit' : 'Yes, leave the party'}">${opts.closing ? 'Closing…' : host ? 'Close for all?' : opts.mode === 'local' ? 'Exit?' : 'Leave?'}</button>
+         <button type="button" data-action="leave-stay" class="leave-stay" ${opts.closing ? 'disabled' : ''}>Stay</button></span>`
+    : `<button type="button" data-action="leave" class="leave-btn"
+         aria-label="${host ? 'Close the game for everyone' : opts.mode === 'local' ? 'Exit' : 'Leave the party'}">${host ? '🚪 Close game' : opts.mode === 'local' ? 'Exit' : 'Leave'}</button>`;
 
   return `<div style="position:relative">
     ${iWon || (opts.mode === 'local' && finished && s.winner !== null && s.winner !== undefined) ? confetti() : ''}
@@ -65,7 +68,7 @@ export function gameScreen(party, myIdx, boardHtml, opts) {
 }
 
 /* Header-only shell used above the lobby (preview PartyScreen header). */
-export function partyHeader(party, myIdx, {copied, confirmLeave, callBusy}) {
+export function partyHeader(party, myIdx, {copied, confirmLeave, callBusy, isHost, closing}) {
   return `<div class="party-head">
     <div class="head-left">
       <span class="code-chip">${esc(party.code || '')}</span>
@@ -73,9 +76,11 @@ export function partyHeader(party, myIdx, {copied, confirmLeave, callBusy}) {
       <span class="count-chip">${party.players.length}/${party.max} 👥</span>
     </div>
     <span class="head-right">${confirmLeave
-      ? `<span class="leave-confirm"><button type="button" data-action="leave-yes" class="leave-yes">Leave?</button>
-         <button type="button" data-action="leave-stay" class="leave-stay">Stay</button></span>`
-      : '<button type="button" data-action="leave" class="leave-btn">Leave</button>'}
+      ? `<span class="leave-confirm"><button type="button" data-action="leave-yes" class="leave-yes" ${closing ? 'disabled' : ''}
+           aria-label="${isHost ? 'Yes, close the game for everyone' : 'Yes, leave the party'}">${closing ? 'Closing…' : isHost ? 'Close for all?' : 'Leave?'}</button>
+         <button type="button" data-action="leave-stay" class="leave-stay" ${closing ? 'disabled' : ''}>Stay</button></span>`
+      : `<button type="button" data-action="leave" class="leave-btn"
+           aria-label="${isHost ? 'Close the game for everyone' : 'Leave the party'}">${isHost ? '🚪 Close game' : 'Leave'}</button>`}
     </span>
   </div>
   ${scoreboard(party, myIdx, null)}`;

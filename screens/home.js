@@ -34,7 +34,7 @@ export function gameCards({selected, joined = 0, disabled = false, action = 'pic
 }
 
 export function homeScreen(s) {
-  const {username, extraNames, game, playerCount, mode, joinCode, error, busy} = s;
+  const {username, extraNames, game, playerCount, mode, joinCode, error, busy, notice} = s;
   const localInputs = mode === 'local' ? `
     ${extraNames.slice(0, playerCount - 1).map((name, i) => `
       <label class="label label-tight" for="player${i + 2}">Player ${i + 2} username</label>
@@ -54,6 +54,8 @@ export function homeScreen(s) {
     </div>`;
 
   return `<div>
+    ${notice ? `<div role="status" class="home-notice"><span>${esc(notice)}</span>
+      <button type="button" data-action="dismiss-notice" aria-label="Dismiss notice">✕</button></div>` : ''}
     <div class="hero-tiles" aria-hidden="true">
       <div class="hero-tile hero-x floaty">✕</div>
       <div class="hero-tile hero-o floaty">○</div>
