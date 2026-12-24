@@ -287,3 +287,10 @@ h2.section{font-family:var(--font-display);margin:1.5rem 0 0;font-size:1.125rem;
  .call-notify,.call-join{width:22rem}
  .call-bar-wrap{left:auto;right:1rem;top:auto;bottom:1rem;width:24rem;padding:0}
 }
+
+/* dark-mode toggle (corner) — manual choice overrides system */
+:root[data-theme="dark"]{color-scheme:dark;--bg:#14102e;--surface:#221b4d;--surface2:#2b2260;--text:#f4f1ff;--dim:#b3abdd;--border:#3d3480;--accent:#8b5cf6;--host:#ff5a5f;--guest:#22d3ee;--sun:#ffd166}
+:root[data-theme="light"]{color-scheme:light;--bg:#e8e5ff;--surface:#ffffff;--surface2:#f3f1ff;--text:#1d1745;--dim:#5d5688;--border:#cfc8f2;--accent:#6d28d9;--host:#e63b47;--guest:#0891b2;--sun:#f5a623}
+.theme-toggle{position:fixed;top:.6rem;right:.6rem;z-index:45;display:flex;height:2.75rem;width:2.75rem;align-items:center;justify-content:center;border-radius:999px;background:var(--surface);color:var(--text);font-size:1.25rem;box-shadow:0 4px 0 rgba(0,0,0,.2);transition:transform .1s,box-shadow .1s}
+.theme-toggle:active{transform:translateY(2px);box-shadow:none}
+.party-head{padding-right:3.4rem}
