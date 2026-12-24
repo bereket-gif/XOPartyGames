@@ -76,6 +76,9 @@ export class CallManager {
     this.timer = null; this.speakTimer = null; this.analysers = new Map();
     this.pendingOffers = new Map(); this.iceQueue = new Map();
     this.available = null; this.inGame = false;
+    this.audioEls = new Map(); this.audioSink = null; this.iceRestarts = new Map();
+    // Autoplay policy: any tap (accept/start/mute/game) retries remote audio.
+    try { document.addEventListener('pointerdown', () => this._playRemote(), true); } catch {}
   }
   get busy() { return this.state !== 'idle'; }
   _changed() { this.onChange?.(); }
@@ -108,6 +111,7 @@ export class CallManager {
     this.render(); this._changed();
     this.stream = await this._media(video);
     this.camOn = video; this.muted = false;
+    this.stream.getAudioTracks().forEach(t => { t.enabled = true; });
     this.stopTone = startTone('ringback');
     this.sendSignal({type: 'call-invite', video, from: this.myIdx});
     this.state = 'active'; this.startedAt = Date.now();
@@ -117,50 +121,103 @@ export class CallManager {
     this.video = video;
     this.stream = await this._media(video);
     this.camOn = video; this.muted = false;
+    this.stream.getAudioTracks().forEach(t => { t.enabled = true; });
     this.state = 'active'; this.startedAt = Date.now(); this.min = this.inGame; this.available = null;
     this.participants.add(this.myIdx);
     if (this.callerIdx !== null) this.participants.add(this.callerIdx);
     this.render(); this._tick(); this._changed();
-    for (const [uid, sdp] of this.pendingOffers) this._answerOffer(uid, sdp);
+    for (const [uid, sdp] of this.pendingOffers) await this._answerOffer(uid, sdp, this.getPlayers().findIndex(p => p.peerId === uid)).catch(() => {});
     this.pendingOffers.clear();
-    for (const pl of this.getPlayers())
-      if (pl.peerId && pl.peerId !== this.t.myPeerId &&
-          !this.calls.has(pl.peerId)) this._dial(pl.peerId);
+    // ONE offerer per pair (lower player index) — if both sides offer at
+    // once (glare) both PCs stick in have-local-offer and NO audio flows.
+    // Lower participants dial me when they see my call-accepted; I dial
+    // only higher-index participants already in the call.
+    for (const idx of this.participants) {
+      if (idx <= this.myIdx) continue;
+      const pl = this.getPlayers()[idx];
+      if (pl?.peerId && !this.calls.has(pl.peerId)) this._dial(pl.peerId);
+    }
+    this._playRemote();
   }
   _pc(peerId) {
     let entry = this.calls.get(peerId);
     if (entry) return entry;
-    const pc = new RTCPeerConnection({iceServers: [
+    const pc = new RTCPeerConnection({iceCandidatePoolSize: 4, iceServers: [
       {urls: 'stun:stun.l.google.com:19302'},
       {urls: 'stun:stun1.l.google.com:19302'},
       {urls: 'stun:stun.cloudflare.com:3478'},
+      // TURN fallback: STUN-only fails (silent call) behind carrier-grade
+      // NAT on many mobile networks. Replace with own TURN for production.
+      {urls: ['turn:openrelay.metered.ca:80', 'turn:openrelay.metered.ca:443',
+              'turn:openrelay.metered.ca:443?transport=tcp'],
+       username: 'openrelayproject', credential: 'openrelayproject'},
     ]});
     entry = {pc, peerConnection: pc, peer: peerId, close: () => pc.close()};
     this.calls.set(peerId, entry);
-    this.stream?.getTracks().forEach(t => pc.addTrack(t, this.stream));
-    pc.ontrack = e => this._remote(peerId, e.streams[0]);
+    this.stream?.getTracks().forEach(t => {
+      if (t.kind === 'audio' && !this.muted) t.enabled = true;
+      pc.addTrack(t, this.stream);
+    });
+    // e.streams[0] can be empty — accumulate tracks into our own stream.
+    pc.ontrack = e => {
+      let stream = this.remoteStreams.get(peerId);
+      if (!stream) { stream = new MediaStream(); this.remoteStreams.set(peerId, stream); }
+      const tracks = e.streams?.[0]?.getTracks() ?? [e.track];
+      for (const t of tracks)
+        if (t && !stream.getTracks().includes(t)) stream.addTrack(t);
+      e.track.onunmute = () => this._playRemote();
+      this._remote(peerId, stream);
+    };
     pc.onicecandidate = e => {
       if (e.candidate) this.sendSignal({type: 'rtc-ice', to: peerId,
         from: this.myIdx, candidate: e.candidate.toJSON()});
     };
     pc.onconnectionstatechange = () => {
-      if (['closed', 'failed', 'disconnected'].includes(pc.connectionState)) {
-        this.calls.delete(peerId); this.remoteStreams.delete(peerId); this.render();
+      // 'disconnected' is transient — deleting here killed live audio.
+      if (pc.connectionState === 'failed') this._iceRestart(peerId);
+      if (pc.connectionState === 'closed') {
+        this.calls.delete(peerId); this.remoteStreams.delete(peerId);
+        this._syncAudio(); this.render();
       }
+    };
+    pc.oniceconnectionstatechange = () => {
+      if (pc.iceConnectionState === 'failed') this._iceRestart(peerId);
     };
     this._cap(entry);
     return entry;
   }
-  async _dial(peerId) {
-    if (this.calls.has(peerId) || !this.stream) return;
+  async _dial(peerId, opts = {}) {
+    if (!this.stream) return;
     const entry = this._pc(peerId);
-    const offer = await entry.pc.createOffer();
-    await entry.pc.setLocalDescription(offer);
-    this.sendSignal({type: 'rtc-offer', to: peerId, from: this.myIdx,
-      sdp: entry.pc.localDescription.toJSON()});
+    if (entry.makingOffer || entry.pc.signalingState !== 'stable') return;
+    entry.makingOffer = true;
+    try {
+      const offer = await entry.pc.createOffer(opts);
+      if (entry.pc.signalingState !== 'stable') return;
+      await entry.pc.setLocalDescription(offer);
+      this.sendSignal({type: 'rtc-offer', to: peerId, from: this.myIdx,
+        sdp: entry.pc.localDescription.toJSON()});
+    } catch { /* renegotiation retried on ICE failure / next accept */ }
+    finally { entry.makingOffer = false; }
   }
-  async _answerOffer(peerId, sdp) {
+  async _iceRestart(peerId) {
+    const idx = this.getPlayers().findIndex(p => p.peerId === peerId);
+    const tries = this.iceRestarts.get(peerId) ?? 0;
+    if (tries >= 3 || this.state !== 'active') return;
+    this.iceRestarts.set(peerId, tries + 1);
+    // Only the designated offerer (lower idx) re-offers, avoiding glare.
+    if (idx > this.myIdx) { this.calls.get(peerId) && (this.calls.get(peerId).pc.signalingState === 'stable'
+      ? this._dial(peerId, {iceRestart: true})
+      : this.calls.get(peerId).pc.restartIce?.()); }
+  }
+  async _answerOffer(peerId, sdp, fromIdx) {
     const entry = this._pc(peerId);
+    // Perfect negotiation: offer collision (both offered). Polite peer
+    // (higher idx) rolls back its offer and answers; impolite ignores.
+    if (entry.pc.signalingState !== 'stable') {
+      if (fromIdx !== undefined && this.myIdx < fromIdx) return;
+      await entry.pc.setLocalDescription({type: 'rollback'}).catch(() => {});
+    }
     await entry.pc.setRemoteDescription(sdp);
     for (const c of this.iceQueue.get(peerId) ?? [])
       await entry.pc.addIceCandidate(c).catch(() => {});
@@ -174,14 +231,52 @@ export class CallManager {
     this.remoteStreams.set(peerId, stream);
     const idx = this.getPlayers().findIndex(p => p.peerId === peerId);
     if (idx >= 0) this.participants.add(idx);
-    this.stopTone?.(); this.stopTone = null;
+    if (stream?.getAudioTracks().length) { this.stopTone?.(); this.stopTone = null; }
+    this._syncAudio();
     this.render();
+  }
+  /* Persistent remote-audio sink OUTSIDE the re-rendered call root.
+     Recreating <audio> on every render() (and display:none) dropped /
+     blocked playback — connected call, silence both sides. One element
+     per peer, unmuted, volume 1, never destroyed by renders. */
+  _syncAudio() {
+    try {
+      if (!this.audioSink) {
+        this.audioSink = document.createElement('div');
+        this.audioSink.className = 'call-audio-sink';
+        this.audioSink.setAttribute('aria-hidden', 'true');
+        document.body.appendChild(this.audioSink);
+      }
+      for (const [peerId, stream] of this.remoteStreams) {
+        if (!stream?.getAudioTracks().length) continue;
+        let el = this.audioEls.get(peerId);
+        if (!el) {
+          el = document.createElement('audio');
+          el.autoplay = true; el.playsInline = true;
+          el.setAttribute('playsinline', '');
+          this.audioEls.set(peerId, el);
+          this.audioSink.appendChild(el);
+        }
+        el.muted = false; el.volume = 1;
+        if (el.srcObject !== stream) el.srcObject = stream;
+      }
+      for (const [peerId, el] of this.audioEls)
+        if (!this.remoteStreams.has(peerId)) { el.srcObject = null; el.remove(); this.audioEls.delete(peerId); }
+      this._playRemote();
+    } catch { /* best-effort */ }
+  }
+  _playRemote() {
+    this.audioCtx?.resume?.().catch(() => {});
+    for (const el of this.audioEls.values()) {
+      el.muted = false; el.volume = 1;
+      if (el.paused) el.play().catch(() => {});
+    }
   }
   onSignal(msg) {
     if (msg.type === 'rtc-offer' && msg.to === this.t.myPeerId) {
       const fromUid = this.getPlayers()[msg.from]?.peerId;
       if (!fromUid) return;
-      if (this.stream && this.state === 'active') this._answerOffer(fromUid, msg.sdp);
+      if (this.stream && this.state === 'active') this._answerOffer(fromUid, msg.sdp, msg.from);
       else this.pendingOffers.set(fromUid, msg.sdp);
       return;
     }
@@ -217,7 +312,8 @@ export class CallManager {
     if (msg.type === 'call-accepted' && this.state === 'active') {
       this.participants.add(msg.from);
       const pl = this.getPlayers()[msg.from];
-      if (pl?.peerId) this._dial(pl.peerId);
+      // Single-offerer rule: only lower index dials (see accept()).
+      if (pl?.peerId && this.myIdx < msg.from) this._dial(pl.peerId);
       this.render();
     }
     if (msg.type === 'call-declined') this._flash('Call declined');
@@ -229,6 +325,7 @@ export class CallManager {
       if (pl?.peerId) {
         this.calls.get(pl.peerId)?.close();
         this.calls.delete(pl.peerId); this.remoteStreams.delete(pl.peerId);
+        this._syncAudio();
       }
       if (this.participants.size <= 1 && this.state === 'active') this._flash('Call ended');
       this.render();
@@ -256,6 +353,8 @@ export class CallManager {
   _teardown() {
     this.calls.forEach(c => c.close()); this.calls.clear();
     this.remoteStreams.clear(); this.participants.clear();
+    this.pendingOffers.clear(); this.iceQueue.clear(); this.iceRestarts.clear();
+    this._syncAudio();
     this.stream?.getTracks().forEach(t => t.stop()); this.stream = null;
     this.state = 'idle'; this.startedAt = null; this.min = false;
     clearInterval(this.timer); clearInterval(this.speakTimer);
@@ -292,6 +391,7 @@ export class CallManager {
       const AC = window.AudioContext || window.webkitAudioContext;
       if (!AC) return;
       this.audioCtx ??= new AC();
+      if (this.audioCtx.state === 'suspended') this.audioCtx.resume().catch(() => {});
       const check = (key, stream) => {
         if (!stream?.getAudioTracks().length) return false;
         let a = this.analysers.get(key);
@@ -300,6 +400,8 @@ export class CallManager {
           const analyser = this.audioCtx.createAnalyser();
           analyser.fftSize = 512;
           src.connect(analyser);
+          const silent = this.audioCtx.createGain(); silent.gain.value = 0;
+          analyser.connect(silent).connect(this.audioCtx.destination);
           a = {analyser, data: new Uint8Array(analyser.frequencyBinCount)};
           this.analysers.set(key, a);
         }
@@ -363,11 +465,8 @@ export class CallManager {
       ? `calling ${names.filter((_, i) => i !== this.myIdx).join(', ')}…`
       : this.state === 'ringing' ? `incoming ${this.video ? 'video' : 'voice'} call`
       : formatTime(secs);
-    const audioEls = others.map(i => {
-      const pl = this.getPlayers()[i];
-      return pl?.peerId && this.remoteStreams.has(pl.peerId)
-        ? `<audio autoplay playsinline class="call-audio" data-remote-audio="${esc(pl.peerId)}"></audio>` : '';
-    }).join('');
+    const audioEls = ''; // remote audio lives in persistent sink (_syncAudio)
+    this._syncAudio();
 
     if (this.state === 'ringing') {
       const inCall = participants;
@@ -469,10 +568,12 @@ export class CallManager {
     if (local && this.stream && local.srcObject !== this.stream) {
       local.srcObject = this.stream; local.play().catch(() => {});
     }
-    this.root.querySelectorAll('[data-remote-video],[data-remote-audio]').forEach(el => {
-      const stream = this.remoteStreams.get(el.dataset.remoteVideo || el.dataset.remoteAudio);
+    this.root.querySelectorAll('[data-remote-video]').forEach(el => {
+      const stream = this.remoteStreams.get(el.dataset.remoteVideo);
+      el.muted = true; // audio comes from persistent sink, avoid double echo
       if (stream && el.srcObject !== stream) { el.srcObject = stream; el.play().catch(() => {}); }
     });
+    this._syncAudio();
   }
   _wire() {
     const q = id => this.root.querySelector(id);
