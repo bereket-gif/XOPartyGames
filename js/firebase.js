@@ -19,6 +19,7 @@ export function sanitizeParty(party) {
 }
 export function joinPartyState(state, player) {
   const party = structuredClone(state);
+  if (party.closed) return {party, idx: -1, joined: false, closed: true};
   const existing = party.players.findIndex(p => p.peerId === player.peerId);
   if (existing >= 0) return {party, idx: existing, joined: false};
   if (party.players.length >= party.max) return {party, idx: -1, joined: false, full: true};
@@ -35,9 +36,9 @@ export const normalizeCode = raw => {
 export class FirestoreTransport {
   constructor() {
     this.uid = null; this.code = null; this.unsubs = [];
-    this.onState = null; this.onAction = null; this.onSignal = null;
+    this.onState = null; this.onAction = null; this.onSignal = null; this.onClosed = null;
     this._seenActions = new Set(); this._seenSignals = new Set();
-    this._writeQueue = Promise.resolve();
+    this._writeQueue = Promise.resolve(); this._closing = false;
   }
   async _init() {
     if (this.db) return;
@@ -104,6 +105,7 @@ export class FirestoreTransport {
         if (!snap.exists()) throw Object.assign(new Error('Party not found'), {code: 'not-found'});
         const state = JSON.parse(snap.data().state);
         const r = joinPartyState(state, {name, peerId: this.uid});
+        if (r.closed) throw Object.assign(new Error('The host closed that game.'), {code: 'closed'});
         if (r.full) throw Object.assign(new Error('That party is full.'), {code: 'full'});
         if (r.joined) tx.update(this._ref(), {
           state: JSON.stringify(sanitizeParty(r.party)),
@@ -112,7 +114,7 @@ export class FirestoreTransport {
         return r;
       });
     } catch (e) {
-      throw ['not-found', 'full'].includes(e.code) ? e : this._denied(e);
+      throw ['not-found', 'full', 'closed'].includes(e.code) ? e : this._denied(e);
     }
     this._listen();
     return {uid: this.uid, idx: result.idx, party: result.party};
@@ -120,7 +122,13 @@ export class FirestoreTransport {
   _listen() {
     const {collection, onSnapshot, query, orderBy} = this.fs;
     this.unsubs.push(onSnapshot(this._ref(), snap => {
-      if (snap.exists()) this.onState?.(JSON.parse(snap.data().state));
+      // Host closed the game: doc deleted, or closed flag if delete is
+      // not permitted yet. Either way guests go home (app onClosed).
+      if (!snap.exists()) { this.onClosed?.(); return; }
+      const data = snap.data();
+      const state = JSON.parse(data.state);
+      if (data.closed || state.closed) { this.onClosed?.(); return; }
+      this.onState?.(state);
     }, () => {}));
     const watch = (sub, seen, cb) => onSnapshot(
       query(collection(this.db, 'xoParties', this.code, sub), orderBy('createdAt')),
@@ -137,6 +145,7 @@ export class FirestoreTransport {
   }
   /* Host writes authoritative (sanitised) state; queued so writes stay ordered. */
   writeState(party) {
+    if (this._closing) return this._writeQueue;
     const state = JSON.stringify(sanitizeParty(party));
     this._writeQueue = this._writeQueue.then(() =>
       this.fs.updateDoc(this._ref(), {state, updatedAt: this.fs.serverTimestamp()})
@@ -149,6 +158,26 @@ export class FirestoreTransport {
       fromUid: this.uid, payload: JSON.stringify(payload),
       createdAt: this.fs.serverTimestamp(),
     });
+  }
+  /* Host closes the game for everyone: flag closed first (guests see it
+     and go home, call ends), then delete the party doc. Delete needs the
+     host-only delete rule in firestore.rules.xo; without it the closed
+     flag still ends the party and blocks rejoining. */
+  async closeParty(party) {
+    this._closing = true;
+    const closed = {...structuredClone(party), closed: true};
+    const state = JSON.stringify(sanitizeParty(closed));
+    this._writeQueue = this._writeQueue.then(() =>
+      this.fs.updateDoc(this._ref(), {
+        closed: true, state, updatedAt: this.fs.serverTimestamp(),
+      }));
+    await this._writeQueue;
+    try {
+      await this.fs.deleteDoc(this._ref());
+      return {deleted: true};
+    } catch {
+      return {deleted: false};
+    }
   }
   sendAction(payload) { return this._add('actions', payload).catch(() => {}); }
   sendSignal(payload) { return this._add('signals', payload).catch(() => {}); }

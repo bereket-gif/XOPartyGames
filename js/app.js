@@ -22,12 +22,12 @@ const home = {
   extraNames: [2, 3, 4].map(i => localStorage.getItem(`xo-party-username${i}`) ?? ''),
   game: 'ludo', playerCount: 4, mode: 'online',
   joinCode: new URLSearchParams(location.search).get('party')?.toUpperCase() ?? '',
-  error: '', busy: '',
+  error: '', busy: '', notice: '',
 };
 
 let party = null, myIdx = 0, isHost = false, mode = 'online';
 let transport = null, callMgr = null;
-let copied = false, confirmLeave = false, partyError = '';
+let copied = false, confirmLeave = false, partyError = '', closing = false;
 let picker = null; // {selected, count}
 let localPass = false, scored = false, rpsScoredThrows = 0;
 
@@ -108,7 +108,7 @@ function render() {
   callMgr?.setInGame(party.phase !== 'lobby');
   if (party.phase === 'lobby') {
     app.innerHTML = partyHeader(party, myIdx,
-        {copied, confirmLeave, callBusy: callMgr?.busy}) +
+        {copied, confirmLeave, callBusy: callMgr?.busy, isHost, closing}) +
       lobbyScreen(party, myIdx, {copied, callBusy: callMgr?.busy, error: partyError});
     return;
   }
@@ -127,7 +127,7 @@ function render() {
         : ` · You are <span style="color:${myIdx === 0 ? 'var(--host)' : 'var(--guest)'}">${myIdx === 0 ? '✕' : '○'}</span>`)
     : '';
   app.innerHTML = gameScreen(party, myIdx, board, {
-    mode, copied, confirmLeave, callBusy: callMgr?.busy, error: partyError,
+    mode, isHost, closing, copied, confirmLeave, callBusy: callMgr?.busy, error: partyError,
     statusHtml: statusHtml(), subHtml: sub, finished: finished(),
     canChange: mode === 'local' || isHost,
   }) + (picker ? gamePickerWindow({
@@ -136,12 +136,29 @@ function render() {
     canLobby: mode === 'online' && isHost,
   }) : '');
 }
+/* Leave the party screen for home: call ends, listeners stop.
+   Guests land here automatically when the host closes the game. */
+function exitToHome(notice = '') {
+  picker = null; confirmLeave = false; closing = false; partyError = '';
+  home.notice = notice; home.busy = ''; home.joinCode = '';
+  callMgr?.stop(); callMgr = null;
+  transport?.close(); transport = null;
+  party = null;
+  history.replaceState(null, '', location.pathname);
+  renderHome();
+}
 function setupCall() {
   callMgr = new CallManager(document.getElementById('call-root'), transport,
     () => party.players, myIdx,
     msg => transport.sendSignal(msg),
     () => { if (party) render(); });
   transport.onSignal = msg => callMgr?.onSignal(msg);
+  // Host closed the game (closed flag / doc deleted): guests go home
+  // at once with a notice; their call ends in exitToHome.
+  transport.onClosed = () => {
+    if (!isHost && party)
+      exitToHome('🚪 The host closed the game — the party ended for everyone.');
+  };
 }
 function checkName() {
   if (home.username.trim().length < 2) {
@@ -153,6 +170,7 @@ function checkName() {
 }
 async function createParty() {
   if (!checkName()) return;
+  home.notice = '';
   mode = 'online'; isHost = true; myIdx = 0;
   home.busy = 'create'; renderHome();
   transport = new FirestoreTransport();
@@ -198,6 +216,7 @@ function hostMsg(msg, peerId) {
 }
 async function joinParty() {
   if (!checkName()) return;
+  home.notice = '';
   const code = normalizeCode(home.joinCode);
   if (code.length < 6) {
     home.error = 'Enter the party code your friend sent you.';
@@ -221,7 +240,9 @@ async function joinParty() {
     render();
   } catch (e) {
     home.busy = '';
-    home.error = e.code === 'not-found'
+    home.error = e.code === 'closed'
+      ? '🚪 The host closed that game — ask them to create a new party.'
+      : e.code === 'not-found'
       ? 'Party not found. Check the code — and ask your friend to create the party first.'
       : e.message || 'Could not join that party.';
     party = null; renderHome();
@@ -229,6 +250,7 @@ async function joinParty() {
 }
 function localGame() {
   if (!checkName()) return;
+  home.notice = '';
   const playerNames = [home.username.trim(),
     ...home.extraNames.slice(0, home.playerCount - 1).map(n => n.trim())];
   for (let i = 1; i < playerNames.length; i++) {
@@ -302,6 +324,7 @@ app.addEventListener('click', async e => {
   if (a === 'home-game') pickHomeGame(b.dataset.game);
   else if (a === 'home-count') { home.playerCount = +b.dataset.count; renderHome(); }
   else if (a === 'home-mode') { home.mode = b.dataset.mode; home.error = ''; renderHome(); }
+  else if (a === 'dismiss-notice') { home.notice = ''; renderHome(); }
   else if (a === 'create') createParty();
   else if (a === 'join') joinParty();
   else if (a === 'local') localGame();
@@ -372,9 +395,26 @@ app.addEventListener('click', async e => {
   else if (a === 'leave') { confirmLeave = true; render(); }
   else if (a === 'leave-stay') { confirmLeave = false; render(); }
   else if (a === 'leave-yes') {
-    if (mode === 'online' && !isHost) transport?.sendAction({type: 'leave'});
-    callMgr?.end();
-    location.href = location.pathname;
+    if (mode === 'online' && isHost) {
+      // Host closes the game -> it closes for EVERYONE.
+      if (closing) return;
+      closing = true; render();
+      try {
+        callMgr?.stop();
+        await transport.closeParty(party);
+      } catch {
+        closing = false;
+        partyError = 'Could not close the game. Check your connection and try again.';
+        render(); return;
+      }
+      exitToHome();
+    } else {
+      if (mode === 'online') {
+        transport?.sendAction({type: 'leave'});
+        callMgr?.end();
+      }
+      exitToHome();
+    }
   }
 });
 document.addEventListener('keydown', e => {
