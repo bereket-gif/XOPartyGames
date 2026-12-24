@@ -253,7 +253,7 @@ h2.section{font-family:var(--font-display);margin:1.5rem 0 0;font-size:1.125rem;
 .call-ctl-btn.big{height:72px;width:72px}
 .call-ctl-btn.accept{background:#1d9e57;box-shadow:0 8px 20px rgba(29,158,87,.5)}
 .call-ctl-label{font-size:.875rem;font-weight:700;color:rgba(255,255,255,.85)}
-.call-audio{display:none}
+.call-audio-sink{position:fixed;left:0;bottom:0;width:1px;height:1px;opacity:0;pointer-events:none;overflow:hidden}
 /* animations — preview theme.css */
 @keyframes pop-in{0%{transform:scale(.4);opacity:0}70%{transform:scale(1.15)}100%{transform:scale(1);opacity:1}}
 .pop-in{animation:pop-in .28s ease-out;display:inline-block}
