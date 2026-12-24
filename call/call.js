@@ -262,6 +262,12 @@ export class CallManager {
     this.stopTone?.(); this.stopTone = null;
     this._changed();
   }
+  /* End locally without signalling — party is closing/gone. */
+  stop() {
+    this.available = null; this.flash = '';
+    this._teardown();
+    this.root.innerHTML = '';
+  }
   end() {
     if (this.state === 'idle') { this.root.innerHTML = ''; return; }
     this.sendSignal({type: 'call-left', from: this.myIdx});
