@@ -1,0 +1,20 @@
+// Add inside the existing Firestore rules for project study-app-a9146,
+// alongside the Remedial/Fasil matches (do not replace the whole file):
+//
+//   match /xoParties/{code} {
+//     allow read, create, update: if request.auth != null;
+//     allow delete: if request.auth != null && resource.data.hostUid == request.auth.uid;
+//     match /actions/{id} {
+//       allow read, create: if request.auth != null;
+//       allow update, delete: if false;
+//     }
+//     match /signals/{id} {
+//       allow read, create: if request.auth != null;
+//       allow update, delete: if false;
+//     }
+//   }
+//
+// Verified 2026-12-24: without this, xoParties get/create return
+// 403 PERMISSION_DENIED even for a signed-in user, and anonymous
+// auth is disabled (ADMIN_ONLY_OPERATION) — the app falls back to a
+// silent per-device email account, so only the rules above are needed.
