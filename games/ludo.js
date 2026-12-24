@@ -1,63 +1,254 @@
-import {COLORS,esc} from '../js/config.js';
-// 52-cell main track (row,col), starts at indices 0/13/26/39
-export const TRACK=[[6,1],[6,2],[6,3],[6,4],[6,5],[5,6],[4,6],[3,6],[2,6],[1,6],[0,6],[0,7],[0,8],[1,8],[2,8],[3,8],[4,8],[5,8],[6,9],[6,10],[6,11],[6,12],[6,13],[6,14],[7,14],[8,14],[8,13],[8,12],[8,11],[8,10],[8,9],[9,8],[10,8],[11,8],[12,8],[13,8],[14,8],[14,7],[14,6],[13,6],[12,6],[11,6],[10,6],[9,6],[8,5],[8,4],[8,3],[8,2],[8,1],[8,0],[7,0],[6,0]];
-export const SAFE=new Set([0,8,13,21,26,34,39,47]); // ⭐ starts + gold stars — no capture here
-const HOME=[[[7,1],[7,2],[7,3],[7,4],[7,5]],[[1,7],[2,7],[3,7],[4,7],[5,7]],[[7,13],[7,12],[7,11],[7,10],[7,9]],[[13,7],[12,7],[11,7],[10,7],[9,7]]];
-const BASE=[[[2,2],[2,3],[3,2],[3,3]],[[2,11],[2,12],[3,11],[3,12]],[[11,11],[11,12],[12,11],[12,12]],[[11,2],[11,3],[12,2],[12,3]]];
-const globalIdx=(p,prog)=>(p*13+prog)%52;
-function movable(s,p,r){return s.pawns[p].map((prog,i)=>({i,prog})).filter(({prog})=>
-  prog===-1 ? r===6 : prog<56 && prog+r<=56).map(x=>x.i)}
-function applyMove(s,p,i,r){
-  let prog=s.pawns[p][i]; prog = prog===-1?0:prog+r; s.pawns[p][i]=prog; let extra=(r===6);
-  if(prog>=0&&prog<=50){const g=globalIdx(p,prog);
-    if(SAFE.has(g))s.msg='⭐ Safe star — protected!';
-    else for(let q=0;q<s.pawns.length;q++){if(q===p)continue;
-      s.pawns[q]=s.pawns[q].map(op=>{if(op>=0&&op<=50&&globalIdx(q,op)===g){extra=true;s.msg='💥 Captured! Extra roll';return -1}return op})}}
-  if(prog===56){extra=true;s.msg='🏠 Pawn home! Extra roll'}
-  if(s.pawns[p].every(v=>v===56)){s.winner=p;return}
-  if(!extra)s.turn=(p+1)%s.pawns.length;
+/* Ludo — preview LudoBoard.tsx + games/ludo-rules.ts + LocalScreen rules.
+   Pawn: -1 base, 0-50 track, 51-55 home column, 56 finished.
+   2 players sit opposite (seats 0 and 2: Red vs Yellow). */
+import {esc} from '../js/config.js';
+import {diceFace} from './dice.js';
+
+export const LUDO_SEATS = [
+  {label:'Red', main:'#e63b47', light:'#fde3e5'},
+  {label:'Green', main:'#1d9e57', light:'#dcf3e6'},
+  {label:'Yellow', main:'#f0a202', light:'#fdf0d5'},
+  {label:'Blue', main:'#229ed9', light:'#dff2fc'},
+];
+export const ludoSeat = (playerIndex, count) => count === 2 ? playerIndex * 2 : playerIndex;
+export const LUDO_STARTS = [0, 13, 26, 39];
+/* Safe mode: 8 star squares — starts + star 8 steps past each start. */
+export const LUDO_SAFE = new Set([0, 8, 13, 21, 26, 34, 39, 47]);
+export const ludoGlobalCell = (playerIndex, count, rel) =>
+  (LUDO_STARTS[ludoSeat(playerIndex, count)] + rel) % 52;
+export const ludoOnSafeStar = (playerIndex, count, rel) =>
+  rel >= 0 && rel <= 50 && LUDO_SAFE.has(ludoGlobalCell(playerIndex, count, rel));
+export function ludoMovable(pawns, dice) {
+  const out = [];
+  pawns.forEach((pos, i) => {
+    if (pos === -1 && dice === 6) out.push(i);
+    else if (pos >= 0 && pos < 56 && pos + dice <= 56) out.push(i);
+  });
+  return out;
 }
-export const ludo={
- init:(n,starter=0)=>({pawns:Array.from({length:n},()=>Array(4).fill(-1)),turn:starter,winner:null,
-   dice:null,awaitMove:false,sixes:0,openingRolls:Array(n).fill(0),msg:'⭐ Safe Mode: star squares protect pawns. Roll 6 to come out'}),
- move(s,p,a){
-  if(s.winner!==null||s.turn!==p)return s;
-  if(a.type==='roll'&&!s.awaitMove){
-    // opening help: guaranteed 6 by 4th opening roll until first pawn out, then fully random
-    const noneOut=s.pawns[p].every(v=>v===-1);
-    let r=1+Math.floor(Math.random()*6);
-    if(noneOut){s.openingRolls[p]++;if(s.openingRolls[p]>=4&&r!==6){r=6;s.msg='🎲 Opening help — 6!'} }
-    s.dice=r;
-    if(r===6){s.sixes++;if(s.sixes>=3){s.msg='Three 6s in a row — turn skipped!';s.sixes=0;s.dice=null;s.turn=(p+1)%s.pawns.length;return s}
-      if(s.sixes===2)s.msg='⚠️ Two 6s — one more and turn is skipped!'} else s.sixes=0;
-    const mv=movable(s,p,r);
-    if(mv.length===0){s.msg='No move — auto pass';s.dice=null;s.turn=(p+1)%s.pawns.length;return s}
-    if(mv.length===1){applyMove(s,p,mv[0],r);s.dice=null;s.awaitMove=false;return s} // auto-play single coin
-    s.awaitMove=true;s.msg='Tap a glowing pawn';return s;
+
+const TRACK = [
+  [6,1],[6,2],[6,3],[6,4],[6,5],[5,6],[4,6],[3,6],[2,6],[1,6],[0,6],[0,7],
+  [0,8],[1,8],[2,8],[3,8],[4,8],[5,8],[6,9],[6,10],[6,11],[6,12],[6,13],[6,14],
+  [7,14],[8,14],[8,13],[8,12],[8,11],[8,10],[8,9],[9,8],[10,8],[11,8],[12,8],
+  [13,8],[14,8],[14,7],[14,6],[13,6],[12,6],[11,6],[10,6],[9,6],[8,5],[8,4],
+  [8,3],[8,2],[8,1],[8,0],[7,0],[6,0],
+];
+const HOME_COLS = [
+  [[7,1],[7,2],[7,3],[7,4],[7,5]],
+  [[1,7],[2,7],[3,7],[4,7],[5,7]],
+  [[7,13],[7,12],[7,11],[7,10],[7,9]],
+  [[13,7],[12,7],[11,7],[10,7],[9,7]],
+];
+const BASE_SLOTS = [
+  [[1.6,1.6],[1.6,3.6],[3.6,1.6],[3.6,3.6]],
+  [[1.6,10.6],[1.6,12.6],[3.6,10.6],[3.6,12.6]],
+  [[10.6,10.6],[10.6,12.6],[12.6,10.6],[12.6,12.6]],
+  [[10.6,1.6],[10.6,3.6],[12.6,1.6],[12.6,3.6]],
+];
+const CENTRE = [[6.5,6.5],[6.5,7.5],[7.5,7.5],[7.5,6.5]];
+function pawnCoord(seat, pawn, pos) {
+  if (pos === -1) return BASE_SLOTS[seat][pawn];
+  if (pos <= 50) return TRACK[(LUDO_STARTS[seat] + pos) % 52];
+  if (pos <= 55) return HOME_COLS[seat][pos - 51];
+  const [r, c] = CENTRE[seat];
+  return [r + (pawn % 2) * 0.45 - 0.22, c + Math.floor(pawn / 2) * 0.45 - 0.22];
+}
+function cellStyle(row, col) {
+  for (let seat = 0; seat < 4; seat++) {
+    if (HOME_COLS[seat].some(([r, c]) => r === row && c === col))
+      return {bg: LUDO_SEATS[seat].main, star: false, starOnColour: false};
   }
-  if(a.type==='pawn'&&s.awaitMove){
-    if(!movable(s,p,s.dice).includes(a.i))return s;
-    applyMove(s,p,a.i,s.dice);s.dice=null;s.awaitMove=false;return s;
+  const trackIdx = TRACK.findIndex(([r, c]) => r === row && c === col);
+  if (trackIdx >= 0) {
+    const startSeat = LUDO_STARTS.indexOf(trackIdx);
+    if (startSeat >= 0) return {bg: LUDO_SEATS[startSeat].main, star: true, starOnColour: true};
+    if (LUDO_SAFE.has(trackIdx)) return {bg: '#ffe9a8', star: true, starOnColour: false};
+    return {bg: '#ffffff', star: false, starOnColour: false};
   }
-  return s},
- render(s,ctx){
-  const cellMap={};TRACK.forEach(([r,c],gi)=>cellMap[r+','+c]={safe:SAFE.has(gi)});
-  HOME.forEach((h,p)=>h.forEach(([r,c])=>cellMap[r+','+c]={home:p}));
-  const pawnsAt={};
-  s.pawns.forEach((list,p)=>list.forEach((prog,i)=>{
-    let rc; if(prog===-1)rc=BASE[p][i]; else if(prog<=50)rc=TRACK[globalIdx(p,prog)];
-    else if(prog<=55)rc=HOME[p][prog-51]; else rc=[7,7];
-    (pawnsAt[rc[0]+','+rc[1]]??=[]).push({p,i,prog})}));
-  const mv=s.awaitMove?movable(s,s.turn,s.dice):[];
-  let html='<div class="ludo">';
-  for(let r=0;r<15;r++)for(let c=0;c<15;c++){
-    const info=cellMap[r+','+c]||{};const here=pawnsAt[r+','+c]||[];
-    const baseP=BASE.findIndex(b=>b.some(([br,bc])=>br===r&&bc===c));
-    html+=`<div class="lc ${info.safe?'safe':''} ${info.home!==undefined?'home'+info.home:''}" ${baseP>=0&&r<6||baseP>=0?`style="background:${COLORS[baseP]}33"`:''}>${info.safe&&!here.length?'⭐':''}${here.map(({p,i})=>`<div class="pawn ${p===s.turn&&mv.includes(i)?'movable':''}" data-pawn="${i}" style="background:${COLORS[p]}">${i+1}</div>`).join('')}</div>`;
+  return {bg: 'transparent', star: false, starOnColour: false};
+}
+
+function performMove(s, names, pawn, dice, auto) {
+  const count = names.length, p = s.turn;
+  const myPawns = s.pawns[p];
+  if (!ludoMovable(myPawns, dice).includes(pawn)) return;
+  const from = myPawns[pawn];
+  const to = from === -1 ? 0 : from + dice;
+  myPawns[pawn] = to;
+  s.awaitMove = false;
+  if (from === -1) s.opened[p] = true; // opening help ends
+  const captured = [];
+  const landedSafe = to <= 50 && LUDO_SAFE.has(ludoGlobalCell(p, count, to));
+  if (to <= 50) {
+    const cell = ludoGlobalCell(p, count, to);
+    if (!LUDO_SAFE.has(cell)) {
+      s.pawns.forEach((their, i) => {
+        if (i === p) return;
+        their.forEach((pos, j) => {
+          if (pos >= 0 && pos <= 50 && ludoGlobalCell(i, count, pos) === cell) {
+            their[j] = -1; captured.push(names[i]);
+          }
+        });
+      });
+    }
   }
-  html+='</div>';
-  html+=`<p>${esc(s.msg||'')}</p><div class="big">${s.dice?'🎲 '+s.dice:''}</div>`;
-  if(!s.awaitMove&&s.winner===null)html+=`<button data-move="roll">Roll — ${esc(ctx.players[s.turn].name)}</button>`;
-  return html;
- }
+  if (myPawns.every(v => v === 56)) {
+    s.msg = `🏆 ${names[p]} brought all 4 pawns home!`;
+    s.winner = p;
+    return;
+  }
+  const reachedHome = to === 56;
+  const extra = dice === 6 || captured.length > 0 || reachedHome;
+  if (dice !== 6) s.sixes = 0;
+  const streak = s.sixes;
+  let event = captured.length > 0
+    ? `💥 ${names[p]} captured ${[...new Set(captured)].join(', ')}! Roll again.`
+    : reachedHome ? `🏠 ${names[p]} got a pawn home! Roll again.`
+    : from === -1 ? `⭐ ${names[p]} brought a pawn out onto the safe star — it can't be captured! Roll again.`
+    : landedSafe ? `⭐ ${names[p]} landed on a safe star — nobody can capture that pawn!${extra ? ' Roll again.' : ''}`
+    : extra ? (dice === 6 && streak >= 2
+        ? `${names[p]} rolls again! 🔥🔥 One more 6 in a row and the turn is skipped.`
+        : `${names[p]} rolls again! 🔥`)
+    : auto ? `${names[p]} rolled ${dice} — only one pawn could move.`
+    : null;
+  s.msg = auto && event ? `🤖 Auto-move: ${event}` : event;
+  if (!extra) s.turn = (p + 1) % count;
+}
+
+export const ludo = {
+  init: (n, starter = 0) => ({
+    pawns: Array.from({length: n}, () => [-1,-1,-1,-1]),
+    turn: starter, winner: null, draw: false,
+    dice: null, awaitMove: false, sixes: 0,
+    openingRolls: Array(n).fill(0), opened: Array(n).fill(false),
+    msg: null,
+  }),
+  move(s, p, a, names = []) {
+    if (s.winner !== null || s.turn !== p) return s;
+    const count = s.pawns.length;
+    const nameOf = i => names[i] ?? `Player ${i + 1}`;
+    if (a.type === 'roll' && !s.awaitMove) {
+      let value = 1 + Math.floor(Math.random() * 6);
+      const myPawns = s.pawns[p];
+      const allInBase = myPawns.every(v => v === -1);
+      if (!allInBase && !s.opened[p]) s.opened[p] = true;
+      let openingAttempt = 0, openingHelp = false;
+      if (allInBase && !s.opened[p]) {
+        openingAttempt = s.openingRolls[p] + 1;
+        s.openingRolls[p] = openingAttempt;
+        if (openingAttempt >= 4) { value = 6; openingHelp = true; }
+      }
+      s.dice = value;
+      const streak = value === 6 ? s.sixes + 1 : 0;
+      const options = ludoMovable(myPawns, value);
+      if (streak >= 3) {
+        s.sixes = 0;
+        s.msg = `🎲🎲🎲 ${nameOf(p)} rolled 6 three times in a row — third 6 skipped, turn passes! 😱`;
+        s.turn = (p + 1) % count;
+      } else if (options.length === 0) {
+        s.sixes = 0;
+        s.msg = myPawns.every(v => v === -1)
+          ? `${nameOf(p)} rolled ${value} — need a 6 to leave home${openingAttempt > 0 ? ` (opening roll ${openingAttempt}/4, 6 guaranteed by roll 4 🎁)` : ''}. Turn auto-passed ⏭️`
+          : `${nameOf(p)} rolled ${value} — no pawn can move. Turn auto-passed ⏭️`;
+        s.turn = (p + 1) % count;
+      } else if (options.length === 1) {
+        s.sixes = streak;
+        performMove(s, names, options[0], value, true);
+      } else {
+        s.sixes = streak;
+        s.awaitMove = true;
+        s.msg = value === 6
+          ? openingHelp ? `🎁 Opening help — ${nameOf(p)} gets the guaranteed 6! Bring a pawn out, then roll again.`
+            : streak >= 2 ? `${nameOf(p)} rolled a 6 again! 🔥🔥 Move a pawn — one more 6 in a row and the turn is skipped.`
+            : `${nameOf(p)} rolled a 6! 🔥 Move a pawn, then roll again.`
+          : `${nameOf(p)} rolled ${value}.`;
+      }
+      return s;
+    }
+    if (a.type === 'pawn' && s.awaitMove) {
+      performMove(s, names, a.i, s.dice, false);
+      return s;
+    }
+    return s;
+  },
+  render(s, ctx) {
+    const names = ctx.players.map(p => p.name);
+    const count = names.length;
+    const finished = s.winner !== null;
+    const canAct = !finished && ctx.canAct;
+    const movable = s.awaitMove && s.dice ? ludoMovable(s.pawns[s.turn] ?? [], s.dice) : [];
+    const turnName = names[s.turn] ?? 'Player';
+    const cols = count === 2 ? 'c2' : count === 3 ? 'c3' : 'c4';
+
+    const stacks = new Map();
+    let pawnEls = '';
+    names.forEach((name, player) => {
+      const seat = ludoSeat(player, count);
+      const color = LUDO_SEATS[seat].main;
+      (s.pawns[player] ?? []).forEach((pos, pawn) => {
+        const [r, c] = pawnCoord(seat, pawn, pos);
+        const key = `${r.toFixed(1)},${c.toFixed(1)}`;
+        const stackIdx = stacks.get(key) ?? 0;
+        stacks.set(key, stackIdx + 1);
+        const dx = stackIdx === 0 ? 0 : (stackIdx % 2 === 1 ? 1 : -1) * Math.ceil(stackIdx / 2) * 9;
+        const dy = stackIdx === 0 ? 0 : (stackIdx % 2 === 1 ? -1 : 1) * Math.ceil(stackIdx / 2) * 7;
+        const isMovable = canAct && player === s.turn && movable.includes(pawn);
+        const onSafe = ludoOnSafeStar(player, count, pos);
+        const style = `left:${((c + 0.5) / 15) * 100}%;top:${((r + 0.5) / 15) * 100}%;` +
+          `transform:translate(calc(-50% + ${dx}px),calc(-50% + ${dy}px));z-index:${isMovable ? 20 : 10 + stackIdx}`;
+        const inner = `<span class="pawn-inner" style="background:${color}" aria-hidden="true">
+          <span class="pawn-dot"></span>${onSafe ? '<span class="pawn-star">★</span>' : ''}</span>`;
+        pawnEls += isMovable
+          ? `<button type="button" class="pawn movable pawn-bounce" data-pawn="${pawn}" style="${style}"
+               aria-label="Move ${esc(name)} pawn ${pawn + 1}${onSafe ? ', on a safe star' : ''}">${inner}</button>`
+          : `<span class="pawn${onSafe ? ' safe-ring' : ''}" style="${style}" role="img"
+               aria-label="${esc(name)} pawn ${pawn + 1}${pos === -1 ? ' in base' : pos === 56 ? ' home' : onSafe ? ' on a safe star, cannot be captured' : ''}">${inner}</span>`;
+      });
+    });
+
+    let cells = '';
+    for (let i = 0; i < 225; i++) {
+      const row = Math.floor(i / 15), col = i % 15;
+      const inBase = (row < 6 || row > 8) && (col < 6 || col > 8);
+      const inCentre = row >= 6 && row <= 8 && col >= 6 && col <= 8;
+      if (inBase || inCentre) { cells += '<div></div>'; continue; }
+      const {bg, star, starOnColour} = cellStyle(row, col);
+      cells += `<div class="ludo-cell${star && !starOnColour ? ' safe-gold' : ''}" style="background:${bg}">${
+        star ? `<span class="ludo-star" style="color:${starOnColour ? '#ffffff' : '#d97706'};text-shadow:${starOnColour ? '0 1px 2px rgba(0,0,0,.55)' : '0 1px 0 rgba(255,255,255,.9)'}">★</span>` : ''
+      }</div>`;
+    }
+    const bases = LUDO_SEATS.map((seat, i) => `<div class="ludo-base" aria-hidden="true"
+      style="left:${i === 0 || i === 3 ? 0 : '60%'};top:${i === 0 || i === 1 ? 0 : '60%'};background:${seat.light}">
+      <div class="ludo-base-inner"></div></div>`).join('');
+
+    return `<div class="ludo-wrap">
+      <div class="ludo-players ${cols}">${names.map((name, i) => {
+        const seat = ludoSeat(i, count);
+        const home = (s.pawns[i] ?? []).filter(p => p === 56).length;
+        const active = !finished && s.turn === i;
+        return `<div class="ludo-player${active ? ' active' : ''}"
+            ${active ? `style="border-color:${LUDO_SEATS[seat].main}"` : ''}>
+          <p class="ludo-player-name" style="color:${LUDO_SEATS[seat].main}">● ${esc(name)}${ctx.myIdx === i ? ' (you)' : ''}</p>
+          <p class="ludo-player-home">🏠 ${home}/4 home</p></div>`;
+      }).join('')}</div>
+
+      <div class="ludo-board" role="grid" aria-label="Ludo board with 8 safe star squares">
+        ${bases}
+        <div class="ludo-cells" aria-hidden="true">${cells}</div>
+        <div class="ludo-centre" aria-hidden="true" style="background:conic-gradient(from 45deg,${LUDO_SEATS[1].main} 0 25%,${LUDO_SEATS[2].main} 0 50%,${LUDO_SEATS[3].main} 0 75%,${LUDO_SEATS[0].main} 0)"></div>
+        ${pawnEls}
+      </div>
+
+      <p class="ludo-event" role="status">${esc(s.msg ?? 'Roll a 6 to bring a pawn out. Land on a ⭐ star to stay safe, capture rivals, race all 4 home!')}</p>
+
+      ${!finished ? `<div class="ludo-controls">
+        ${diceFace(s.dice)}
+        <button type="button" data-move="roll" class="ludo-roll" ${!canAct || s.awaitMove ? 'disabled' : ''}>
+          ${s.awaitMove ? (canAct ? '👆 Tap a glowing pawn' : `${esc(turnName)} is moving…`)
+            : canAct ? (ctx.myIdx === null ? `🎲 ${esc(turnName)}, roll dice` : '🎲 Roll dice')
+            : `Waiting for ${esc(turnName)}…`}
+        </button></div>` : ''}
+    </div>`;
+  },
 };
