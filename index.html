@@ -1,9 +1,20 @@
 <!doctype html>
 <html lang="en"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<title>XO Party Games</title><meta name="theme-color" content="#e8e5ff">
+<title>ጓደኛዬ</title><meta name="theme-color" content="#e8e5ff">
+<link rel="icon" href="favicon.ico" sizes="any"><link rel="icon" type="image/png" sizes="192x192" href="favicon.png"><link rel="apple-touch-icon" href="apple-touch-icon.png">
 <link rel="stylesheet" href="css/app.css">
 </head><body>
+<button id="theme-toggle" class="theme-toggle" type="button" aria-label="Switch to dark mode" title="Dark mode">🌙</button>
+<script>
+(function(){var k='gwadegnaye-theme';function cur(){return document.documentElement.dataset.theme||(matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light')}
+function paint(){var d=cur()==='dark',b=document.getElementById('theme-toggle');if(b){b.textContent=d?'☀️':'🌙';b.setAttribute('aria-label',d?'Switch to light mode':'Switch to dark mode');b.title=d?'Light mode':'Dark mode'}
+var m=document.querySelector('meta[name="theme-color"]');if(m)m.content=d?'#14102e':'#e8e5ff'}
+try{var s=localStorage.getItem(k);if(s==='dark'||s==='light')document.documentElement.dataset.theme=s}catch(e){}
+paint();
+document.getElementById('theme-toggle').addEventListener('click',function(){var n=cur()==='dark'?'light':'dark';document.documentElement.dataset.theme=n;try{localStorage.setItem(k,n)}catch(e){}paint()});
+})();
+</script>
 <div id="app"></div>
 <div id="call-root"></div>
 <script type="module" src="js/app.js"></script>
