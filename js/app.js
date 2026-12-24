@@ -1,8 +1,8 @@
 /* App router — preview App.tsx + PartyScreen/LocalScreen behaviour,
-   over PeerJS (host authoritative). Screens in screens/, games in games/,
-   call in call/. */
+   over Firestore xoParties (host authoritative). Screens in screens/,
+   games in games/, call in call/. */
 import {GAMES, gameMax, gameName, partyCode, esc} from './config.js';
-import {Transport} from './peer.js';
+import {FirestoreTransport, normalizeCode} from './firebase.js';
 import {homeScreen} from '../screens/home.js';
 import {lobbyScreen, gamePickerWindow} from '../screens/lobby.js';
 import {gameScreen, partyHeader} from '../screens/game.js';
@@ -71,17 +71,10 @@ function applyMove(p, action) {
   }
   sync(); render();
 }
-function sanitizedFor(idx) {
-  const c = structuredClone(party);
-  if (c.gs && ENGINES[c.game].sanitize) c.gs = ENGINES[c.game].sanitize(c.gs, idx);
-  return c;
-}
+let myRpsChoice = null;
 function sync() {
   if (mode !== 'online' || !isHost || !transport) return;
-  party.players.forEach((pl, i) => {
-    if (i !== myIdx && pl.peerId)
-      transport.send(pl.peerId, {type: 'state', party: sanitizedFor(i), myIdx: i});
-  });
+  transport.writeState(party);
 }
 function statusHtml() {
   const s = party.gs;
@@ -119,6 +112,8 @@ function render() {
     return;
   }
   const s = party.gs;
+  if (mode === 'online' && party.game === 'rps' && s && !s.reveal &&
+      myRpsChoice && s.choices[myIdx] === 'hidden') s.choices[myIdx] = myRpsChoice;
   const canAct = mode === 'local' ? !finished() : (!finished() && s.turn === myIdx);
   const ctx = {players: party.players, myIdx: mode === 'local' ? null : myIdx,
     canAct, pass: localPass};
@@ -143,11 +138,9 @@ function render() {
 function setupCall() {
   callMgr = new CallManager(document.getElementById('call-root'), transport,
     () => party.players, myIdx,
-    msg => {
-      if (isHost) transport.broadcast({type: 'call-signal', msg});
-      else transport.sendToHost({type: 'call-signal', msg});
-    },
+    msg => transport.sendSignal(msg),
     () => { if (party) render(); });
+  transport.onSignal = msg => callMgr?.onSignal(msg);
 }
 function checkName() {
   if (home.username.trim().length < 2) {
@@ -161,42 +154,40 @@ async function createParty() {
   if (!checkName()) return;
   mode = 'online'; isHost = true; myIdx = 0;
   home.busy = 'create'; renderHome();
-  const code = partyCode();
-  party = newParty(home.game, home.playerCount, code);
-  transport = new Transport();
+  transport = new FirestoreTransport();
   try {
-    const pid = await transport.host(code);
-    party.players = [{name: home.username.trim(), peerId: pid}];
-    party.scores = [0];
+    // uid first (party doc needs host as player 1); retry on code collision.
+    await transport._init();
+    for (let attempt = 0; ; attempt++) {
+      const code = partyCode();
+      party = newParty(home.game, home.playerCount, code);
+      party.players = [{name: home.username.trim(), peerId: transport.uid}];
+      party.scores = [0];
+      try { await transport.create(code, party); break; }
+      catch (e) { if (e.code !== 'code-taken' || attempt >= 4) throw e; }
+    }
     setupCall();
-    transport.onMsg = hostMsg;
+    transport.onAction = hostMsg;
+    transport.onState = remote => {
+      // Guests join by transaction: adopt new players, keep host game state.
+      if (remote.players.length > party.players.length) {
+        party.players = remote.players; party.scores = remote.scores;
+        sync(); render();
+      }
+    };
     home.busy = ''; partyError = ''; confirmLeave = false;
     render();
   } catch (e) {
-    home.busy = ''; home.error = 'Could not create the party.';
+    home.busy = ''; home.error = e.message || 'Could not create the party.';
     party = null; renderHome();
   }
 }
 function hostMsg(msg, peerId) {
-  if (msg.type === 'join') {
-    if (party.players.length >= party.max) {
-      transport.send(peerId, {type: 'full'}); return;
-    }
-    if (!party.players.some(p => p.peerId === peerId)) {
-      party.players.push({name: msg.name || 'Player', peerId});
-      party.scores.push(0);
-    }
-    sync(); render(); return;
-  }
   const idx = party.players.findIndex(p => p.peerId === peerId);
   if (idx < 0) return;
   if (msg.type === 'move') applyMove(idx, msg.action);
   if (msg.type === 'rematch' && finished()) {
     party.round++; party.starter++; startGame();
-  }
-  if (msg.type === 'call-signal') {
-    callMgr?.onSignal(msg.msg);
-    transport.broadcast({type: 'call-signal', msg: msg.msg}, peerId);
   }
   if (msg.type === 'leave') {
     party.players.splice(idx, 1); party.scores.splice(idx, 1);
@@ -206,34 +197,32 @@ function hostMsg(msg, peerId) {
 }
 async function joinParty() {
   if (!checkName()) return;
-  let code = home.joinCode.trim().toUpperCase();
-  if (code.length < 3) {
+  const code = normalizeCode(home.joinCode);
+  if (code.length < 6) {
     home.error = 'Enter the party code your friend sent you.';
     renderHome(); return;
   }
-  if (!code.startsWith('XO-')) code = 'XO-' + code;
   mode = 'online'; isHost = false;
   home.busy = 'join'; renderHome();
-  transport = new Transport();
+  transport = new FirestoreTransport();
   try {
-    await transport.join(code);
-    party = newParty('ludo', 2, code); // replaced by host state
+    const joined = await transport.join(code, home.username.trim());
+    party = joined.party; myIdx = joined.idx;
     setupCall();
-    transport.onMsg = msg => {
-      if (msg.type === 'state') {
-        party = msg.party; myIdx = msg.myIdx;
-        if (callMgr) callMgr.myIdx = myIdx;
-        home.busy = ''; render();
-      }
-      if (msg.type === 'full') {
-        home.busy = ''; home.error = 'That party is full.';
-        party = null; renderHome();
-      }
-      if (msg.type === 'call-signal') callMgr?.onSignal(msg.msg);
+    transport.onState = remote => {
+      party = remote;
+      const idx = party.players.findIndex(p => p.peerId === transport.uid);
+      if (idx >= 0) { myIdx = idx; if (callMgr) callMgr.myIdx = idx; }
+      if (party.game !== 'rps' || party.gs?.reveal) myRpsChoice = null;
+      home.busy = ''; render();
     };
-    transport.sendToHost({type: 'join', name: home.username.trim()});
+    home.busy = ''; partyError = ''; confirmLeave = false;
+    render();
   } catch (e) {
-    home.busy = ''; home.error = 'Could not join that party.';
+    home.busy = '';
+    home.error = e.code === 'not-found'
+      ? 'Party not found. Check the code — and ask your friend to create the party first.'
+      : e.message || 'Could not join that party.';
     party = null; renderHome();
   }
 }
@@ -262,7 +251,10 @@ function localGame() {
 function doAction(action) {
   if (mode === 'local') applyMove(party.gs?.turn ?? 0, action);
   else if (isHost) applyMove(myIdx, action);
-  else transport.sendToHost({type: 'move', action});
+  else {
+    if (party.game === 'rps' && action.choice) myRpsChoice = action.choice;
+    transport.sendAction({type: 'move', action});
+  }
 }
 function pickHomeGame(g) {
   home.game = g;
@@ -330,7 +322,7 @@ app.addEventListener('click', async e => {
   }
   else if (a === 'rematch') {
     if (mode === 'local' || isHost) { party.round++; party.starter++; startGame(); }
-    else transport.sendToHost({type: 'rematch'});
+    else transport.sendAction({type: 'rematch'});
   }
   else if (a === 'change-game') {
     picker = {selected: party.game,
@@ -379,7 +371,7 @@ app.addEventListener('click', async e => {
   else if (a === 'leave') { confirmLeave = true; render(); }
   else if (a === 'leave-stay') { confirmLeave = false; render(); }
   else if (a === 'leave-yes') {
-    if (mode === 'online' && !isHost) transport?.sendToHost({type: 'leave'});
+    if (mode === 'online' && !isHost) transport?.sendAction({type: 'leave'});
     callMgr?.end();
     location.href = location.pathname;
   }
