@@ -7,9 +7,9 @@ Games: XO, Connect 4 (2 players), Rock Paper Scissors, Dice Race, Ludo (2–4 pl
 Telegram-style voice/video group call in lobby, continues (minimised bar) during game, tuned for slow connections (low bitrate/resolution WebRTC).
 
 ## Tech / backend
-Static site on GitHub Pages. Online parties live in Firestore collection `xoParties/{CODE}` (project study-app-a9146, public web config in `js/firebase-config.js`): code lookup, players, game state, guest actions and call signalling (invite + WebRTC SDP/ICE) all go through Firestore, so joining no longer depends on the host's PeerJS connection. Host browser is still authoritative for game moves. Calls are native WebRTC mesh; strict carrier NAT may block some calls (no TURN server).
+Static site on GitHub Pages. Online parties live in Firestore collection `xoParties/{CODE}` (project online-game-86239, public web config in `js/firebase-config.js`): code lookup, players, game state, guest actions and call signalling (invite + WebRTC SDP/ICE) all go through Firestore, so joining no longer depends on the host's PeerJS connection. Host browser is still authoritative for game moves. Calls are native WebRTC mesh; strict carrier NAT may block some calls (no TURN server).
 
-**Required once:** add the `xoParties` match from `firestore.rules.xo` to the project's Firestore rules — without it Firestore returns PERMISSION_DENIED. Anonymous auth is disabled on the project, so the app silently creates a per-device email account (stored in localStorage) to satisfy `request.auth != null`; the UI stays username-only.
+**Required once:** publish `firestore.rules.xo` in the online-game-86239 project's Firestore rules — without it Firestore returns PERMISSION_DENIED. Anonymous auth is enabled (silent per-device email fallback kept); the UI stays username-only. Host **🚪 Close game → Close for all?** flags the party closed and deletes its doc (host-only delete rule), so every guest goes home with a notice and the call ends; the closed flag alone still ends the party if the delete rule is not published yet.
 
 ## Split code
 - `index.html` — small shell only
