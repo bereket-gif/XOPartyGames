@@ -1,100 +1,425 @@
+/* Telegram-style group voice/video call — preview call/CallUI.tsx + icons.tsx
+   + tones.ts, over PeerJS mesh WebRTC. Slow-connection tuning kept:
+   Opus FEC/DTX + 32kbps audio cap, adaptive video bitrate, low-res camera. */
 import {esc} from '../js/config.js';
-// Telegram-style group voice/video call (mesh WebRTC), tuned for slow connections:
-// low-res/low-fps video, echo-cancelled audio, bitrate caps, minimise-to-bar during game.
-export class CallManager{
- constructor(root,transport,getPlayers,myIdx,sendSignal){
-  this.root=root;this.t=transport;this.getPlayers=getPlayers;this.myIdx=myIdx;this.sendSignal=sendSignal;
-  this.stream=null;this.calls=new Map();this.state='idle';this.video=false;this.startedAt=null;this.min=false;this.timer=null;
-  transport.onIncomingCall=call=>this._incoming(call);
- }
- async _media(video){
-  return navigator.mediaDevices.getUserMedia({
-   audio:{echoCancellation:true,noiseSuppression:true,autoGainControl:true},
-   video:video?{width:{ideal:320},height:{ideal:240},frameRate:{ideal:15,max:20}}:false});
- }
- _cap(call){try{call.peerConnection?.getSenders().forEach(s=>{
-   const p=s.getParameters();p.encodings=p.encodings?.length?p.encodings:[{}];
-   p.encodings[0].maxBitrate=s.track?.kind==='video'?150000:32000;s.setParameters(p).catch(()=>{})})}catch{}}
- async start(video){
-  this.video=video;this.state='calling';this.render();
-  this.stream=await this._media(video);
-  this.sendSignal({type:'call-invite',video,from:this.myIdx});
-  this.state='active';this.startedAt=Date.now();this.render();this._tick();
- }
- async accept(video){
-  this.video=video;this.stream=await this._media(video);
-  this.state='active';this.startedAt=Date.now();this.render();this._tick();
-  // call everyone already in party (mesh)
-  for(const pl of this.getPlayers())if(pl.peerId&&pl.peerId!==this.t.myPeerId)this._dial(pl.peerId);
- }
- _dial(peerId){if(this.calls.has(peerId)||!this.stream)return;
-  const call=this.t.call(peerId,this.stream);if(!call)return;this.calls.set(peerId,call);
-  call.on('stream',s=>this._tile(peerId,s));call.on('close',()=>this.calls.delete(peerId));this._cap(call)}
- async _incoming(call){
-  if(!this.stream){ // ringing UI handled by signal; auto-answer once accepted via accept()
-    this.pending=call;return}
-  call.answer(this.stream);this.calls.set(call.peer,call);
-  call.on('stream',s=>this._tile(call.peer,s));this._cap(call);
- }
- onSignal(msg){
-  if(msg.type==='call-invite'&&msg.from!==this.myIdx&&this.state==='idle')this._ring(msg);
-  if(msg.type==='call-accepted'&&this.state==='active'){
-    const pl=this.getPlayers()[msg.from];if(pl?.peerId)this._dial(pl.peerId)}
-  if(msg.type==='call-declined')this._note('Call declined');
-  if(msg.type==='call-ended')this._note('Call ended');
- }
- _ring(msg){this.state='ringing';this.ringVideo=msg.video;
-  try{navigator.vibrate?.([300,150,300,150,300])}catch{}
-  const name=this.getPlayers()[msg.from]?.name||'Friend';
-  this.root.innerHTML=`<div class="overlay"><div class="avatar">${esc(name[0]||'?')}</div>
-   <h2>${esc(name)}</h2><p>${msg.video?'📹 Video':'📞 Voice'} call…</p>
-   <div class="row"><button class="green" id="call-accept" style="font-size:22px">📞 Accept</button>
-   <button class="red" id="call-decline" style="font-size:22px">Decline</button></div></div>`;
-  this.root.querySelector('#call-accept').onclick=async()=>{
-    await this.accept(msg.video);
-    if(this.pending){this.pending.answer(this.stream);
-      this.calls.set(this.pending.peer,this.pending);
-      this.pending.on('stream',s=>this._tile(this.pending.peer,s));this.pending=null}
-    this.sendSignal({type:'call-accepted',from:this.myIdx})};
-  this.root.querySelector('#call-decline').onclick=()=>{
-    this.state='idle';this.root.innerHTML='';
-    this.sendSignal({type:'call-declined',from:this.myIdx})};
- }
- _tile(peerId,stream){const el=this.root.querySelector(`[data-tile="${CSS.escape(peerId)}"] video`);
-  if(el){el.srcObject=stream;el.play().catch(()=>{})}else this.render()}
- _tick(){clearInterval(this.timer);this.timer=setInterval(()=>this.render(),1000)}
- _note(t){const el=this.root.querySelector('#call-note');if(el)el.textContent=t}
- end(){this.calls.forEach(c=>c.close());this.calls.clear();
-  this.stream?.getTracks().forEach(t=>t.stop());this.stream=null;
-  this.state='idle';clearInterval(this.timer);this.root.innerHTML='';
-  this.sendSignal({type:'call-ended',from:this.myIdx})}
- render(){
-  if(this.state==='idle'||this.state==='ringing')return;
-  const secs=this.startedAt?Math.floor((Date.now()-this.startedAt)/1000):0;
-  const mm=String(Math.floor(secs/60)).padStart(2,'0'),ss=String(secs%60).padStart(2,'0');
-  if(this.min){this.root.innerHTML=`<div class="callbar"><span>📞 ${mm}:${ss} · in call</span>
-    <span><button class="alt" id="call-open">Open</button><button class="red" id="call-end">End</button></span></div>`;
-  }else{
-   const players=this.getPlayers();
-   this.root.innerHTML=`<div class="overlay"><h2>${this.video?'📹 Video':'📞 Voice'} call</h2>
-    <p>${this.state==='calling'?'calling…':mm+':'+ss}</p><p id="call-note"></p>
-    <div class="tiles">${players.map(pl=>`<div class="tile" data-tile="${esc(pl.peerId||pl.name)}">
-      ${this.video?'<video autoplay playsinline muted></video>':`<div class="avatar" style="margin:auto">${esc(pl.name[0]||'?')}</div>`}
-      <p>${esc(pl.name)}</p></div>`).join('')}</div>
-    <div class="row" style="justify-content:center">
-     <button class="alt" id="call-mute">Mute</button>
-     ${this.video?'<button class="alt" id="call-cam">Camera</button>':''}
-     <button class="alt" id="call-min">⌄ Minimise</button>
-     <button class="red" id="call-end">End call</button></div></div>`;
-   const me=this.root.querySelector('.tile video');if(me&&this.stream)me.srcObject=this.stream;
+
+const GRADIENTS = [
+  'linear-gradient(145deg,#ff7a7e,#e63b47)',
+  'linear-gradient(145deg,#2aabee,#1b7fbf)',
+  'linear-gradient(145deg,#3ecf7a,#12805c)',
+  'linear-gradient(145deg,#ffc44d,#e07b00)',
+];
+const svg = (path, extra = '') =>
+  `<svg width="30" height="30" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" ${extra}><path d="${path}"/></svg>`;
+const phoneIcon = hangup => svg(
+  'M6.62 10.79a15.05 15.05 0 0 0 6.59 6.59l2.2-2.2a1 1 0 0 1 1.02-.24c1.12.37 2.33.57 3.57.57a1 1 0 0 1 1 1V20a1 1 0 0 1-1 1C10.4 21 3 13.6 3 4a1 1 0 0 1 1-1h3.5a1 1 0 0 1 1 1c0 1.25.2 2.45.57 3.57a1 1 0 0 1-.25 1.02l-2.2 2.2Z',
+  hangup ? 'style="transform:rotate(135deg)"' : '');
+const micIcon = off => off
+  ? `<svg width="30" height="30" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path transform="scale(0.92) translate(1 1)" d="M19 11h-1.7c0 3.41-2.72 6.23-6.1 6.33L8.56 14.7A6.66 6.66 0 0 0 12 18c3.31 0 6-2.69 6-6h1.7l-.7-.71V11Zm-4-4.17L13.17 5H12a3 3 0 0 0-3 3v4.17l2.17 2.16A3 3 0 0 0 15 11V6.83ZM4.27 3 3 4.27l6 6V11c0 1.66 1.34 3 3 3 .22 0 .44-.03.65-.08L19.73 21 21 19.73 4.27 3ZM11 19.93A7.94 7.94 0 0 1 4.05 12H5.7c0 3.41 2.72 6.23 6.1 6.33l1.13 1.13V22h-2v-2.07Z"/></svg>`
+  : svg('M12 14a3 3 0 0 0 3-3V6a3 3 0 1 0-6 0v5a3 3 0 0 0 3 3Zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.92V21h2v-3.08A7 7 0 0 0 19 11h-2Z');
+const videoIcon = off => svg(off
+  ? 'M21 6.5v11a1 1 0 0 1-1.45.89L15 16.12V18a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8.83l-1.27-1.27L3 6.27 17.73 21 19 19.73l-2-2V9.5l2.55-1.27A1 1 0 0 1 21 6.5ZM13 8V6H7.83l2 2H13Z'
+  : 'M17 10.5V7a1 1 0 0 0-1-1H4a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-3.5l4 4v-11l-4 4Z');
+const chevronIcon = `<svg width="26" height="26" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M7.41 8.59 12 13.17l4.59-4.58L18 10l-6 6-6-6 1.41-1.41Z"/></svg>`;
+const flipIcon = svg('M12 5V1L7 6l5 5V7a6 6 0 1 1-6 6H4a8 8 0 1 0 8-8Z');
+const pipIcon = svg('M19 7h-8v6h8V7ZM21 5H3a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h18a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2Zm0 12H3V7h18v10Z');
+function signalIcon(quality) {
+  const lit = quality === 'good' ? 4 : quality === 'fair' ? 3 : quality === 'poor' ? 1 : 0;
+  return `<svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">${
+    [0,1,2,3].map(i => `<rect x="${2 + i * 5.5}" y="${16 - i * 4}" width="4" height="${4 + i * 4}" rx="1" opacity="${i < lit ? 1 : 0.3}"/>`).join('')
+  }</svg>`;
+}
+export function formatTime(totalSeconds) {
+  const m = Math.floor(totalSeconds / 60), s = totalSeconds % 60;
+  return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+}
+/* Ringtone / ringback, Telegram style (preview tones.ts). */
+function startTone(kind) {
+  let ctx = null, timer = null;
+  try {
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return () => {};
+    ctx = new AC();
+    ctx.resume().catch(() => {});
+    const beep = (freq, at, dur) => {
+      if (!ctx) return;
+      const osc = ctx.createOscillator(), gain = ctx.createGain();
+      osc.type = 'sine'; osc.frequency.value = freq;
+      const t = ctx.currentTime + at;
+      gain.gain.setValueAtTime(0, t);
+      gain.gain.linearRampToValueAtTime(0.12, t + 0.03);
+      gain.gain.setValueAtTime(0.12, t + dur - 0.03);
+      gain.gain.linearRampToValueAtTime(0, t + dur);
+      osc.connect(gain).connect(ctx.destination);
+      osc.start(t); osc.stop(t + dur + 0.05);
+    };
+    const pattern = () => {
+      if (kind === 'incoming') { beep(880, 0, 0.35); beep(660, 0.45, 0.35); beep(880, 0.9, 0.35); }
+      else beep(440, 0, 1.0);
+    };
+    pattern();
+    timer = setInterval(pattern, kind === 'incoming' ? 2000 : 3000);
+  } catch { /* sound is best-effort */ }
+  return () => { if (timer) clearInterval(timer); if (ctx) ctx.close().catch(() => {}); };
+}
+
+export class CallManager {
+  constructor(root, transport, getPlayers, myIdx, sendSignal, onChange) {
+    this.root = root; this.t = transport; this.getPlayers = getPlayers;
+    this.myIdx = myIdx; this.sendSignal = sendSignal; this.onChange = onChange;
+    this.stream = null; this.calls = new Map(); this.remoteStreams = new Map();
+    this.participants = new Set(); this.state = 'idle'; // idle|calling|ringing|active
+    this.video = false; this.startedAt = null; this.min = false;
+    this.muted = false; this.camOn = true; this.facing = 'user';
+    this.callerIdx = null; this.flash = ''; this.stopTone = null;
+    this.timer = null; this.speakTimer = null; this.analysers = new Map();
+    transport.onIncomingCall = call => this._incoming(call);
   }
-  this.root.querySelector('#call-end')?.addEventListener('click',()=>this.end());
-  this.root.querySelector('#call-min')?.addEventListener('click',()=>{this.min=true;this.render()});
-  this.root.querySelector('#call-open')?.addEventListener('click',()=>{this.min=false;this.render()});
-  this.root.querySelector('#call-mute')?.addEventListener('click',e=>{
-    const t=this.stream?.getAudioTracks()[0];if(t){t.enabled=!t.enabled;e.target.textContent=t.enabled?'Mute':'Unmute'}});
-  this.root.querySelector('#call-cam')?.addEventListener('click',e=>{
-    const t=this.stream?.getVideoTracks()[0];if(t)t.enabled=!t.enabled});
- }
- minimise(){if(this.state==='active'){this.min=true;this.render()}}
+  get busy() { return this.state !== 'idle'; }
+  _changed() { this.onChange?.(); }
+  async _media(video) {
+    return navigator.mediaDevices.getUserMedia({
+      audio: {echoCancellation: true, noiseSuppression: true, autoGainControl: true},
+      video: video ? {facingMode: this.facing, width: {ideal: 640}, height: {ideal: 360},
+        frameRate: {ideal: 20, max: 24}} : false,
+    });
+  }
+  /* Cap bitrates so calls stay clear on slow networks instead of freezing. */
+  _cap(call) {
+    try {
+      call.peerConnection?.getSenders().forEach(sender => {
+        const p = sender.getParameters();
+        p.encodings = p.encodings?.length ? p.encodings : [{}];
+        if (sender.track?.kind === 'audio') p.encodings[0].maxBitrate = 32000;
+        else if (sender.track?.kind === 'video') {
+          p.encodings[0].maxBitrate = 350000;
+          p.encodings[0].maxFramerate = 20;
+        }
+        sender.setParameters(p).catch(() => {});
+      });
+    } catch { /* best-effort */ }
+  }
+  async start(video) {
+    this.video = video; this.state = 'calling'; this.min = false;
+    this.participants = new Set([this.myIdx]);
+    this.render(); this._changed();
+    this.stream = await this._media(video);
+    this.camOn = video; this.muted = false;
+    this.stopTone = startTone('ringback');
+    this.sendSignal({type: 'call-invite', video, from: this.myIdx});
+    this.state = 'active'; this.startedAt = Date.now();
+    this.render(); this._tick(); this._changed();
+  }
+  async accept(video) {
+    this.video = video;
+    this.stream = await this._media(video);
+    this.camOn = video; this.muted = false;
+    this.state = 'active'; this.startedAt = Date.now(); this.min = false;
+    this.participants.add(this.myIdx);
+    if (this.callerIdx !== null) this.participants.add(this.callerIdx);
+    this.render(); this._tick(); this._changed();
+    for (const pl of this.getPlayers())
+      if (pl.peerId && pl.peerId !== this.t.myPeerId) this._dial(pl.peerId);
+  }
+  _dial(peerId) {
+    if (this.calls.has(peerId) || !this.stream) return;
+    const call = this.t.call(peerId, this.stream);
+    if (!call) return;
+    this.calls.set(peerId, call);
+    call.on('stream', s => this._remote(peerId, s));
+    call.on('close', () => { this.calls.delete(peerId); this.remoteStreams.delete(peerId); this.render(); });
+    this._cap(call);
+  }
+  async _incoming(call) {
+    if (!this.stream) { this.pending = call; return; }
+    call.answer(this.stream);
+    this.calls.set(call.peer, call);
+    call.on('stream', s => this._remote(call.peer, s));
+    call.on('close', () => { this.calls.delete(call.peer); this.remoteStreams.delete(call.peer); this.render(); });
+    this._cap(call);
+  }
+  _remote(peerId, stream) {
+    this.remoteStreams.set(peerId, stream);
+    const idx = this.getPlayers().findIndex(p => p.peerId === peerId);
+    if (idx >= 0) this.participants.add(idx);
+    this.stopTone?.(); this.stopTone = null;
+    this.render();
+  }
+  onSignal(msg) {
+    if (msg.type === 'call-invite' && msg.from !== this.myIdx && this.state === 'idle') this._ring(msg);
+    else if (msg.type === 'call-invite' && this.state === 'active') {
+      this.participants.add(msg.from); this.render();
+    }
+    if (msg.type === 'call-accepted' && this.state === 'active') {
+      this.participants.add(msg.from);
+      const pl = this.getPlayers()[msg.from];
+      if (pl?.peerId) this._dial(pl.peerId);
+      this.render();
+    }
+    if (msg.type === 'call-declined') this._flash('Call declined');
+    if (msg.type === 'call-left') {
+      this.participants.delete(msg.from);
+      const pl = this.getPlayers()[msg.from];
+      if (pl?.peerId) {
+        this.calls.get(pl.peerId)?.close();
+        this.calls.delete(pl.peerId); this.remoteStreams.delete(pl.peerId);
+      }
+      if (this.participants.size <= 1 && this.state === 'active') this._flash('Call ended');
+      this.render();
+    }
+  }
+  _ring(msg) {
+    this.state = 'ringing'; this.video = msg.video; this.callerIdx = msg.from;
+    this.participants = new Set([msg.from]);
+    try { navigator.vibrate?.([300, 150, 300, 150, 300]); } catch { /* best-effort */ }
+    this.stopTone = startTone('incoming');
+    this.render(); this._changed();
+  }
+  _flash(text) {
+    this.flash = text;
+    if (this.state === 'active' && this.participants.size <= 1) this._teardown();
+    this.render();
+    setTimeout(() => { this.flash = ''; this.render(); }, 3000);
+  }
+  _teardown() {
+    this.calls.forEach(c => c.close()); this.calls.clear();
+    this.remoteStreams.clear(); this.participants.clear();
+    this.stream?.getTracks().forEach(t => t.stop()); this.stream = null;
+    this.state = 'idle'; this.startedAt = null; this.min = false;
+    clearInterval(this.timer); clearInterval(this.speakTimer);
+    this.stopTone?.(); this.stopTone = null;
+    this._changed();
+  }
+  end() {
+    if (this.state === 'idle') { this.root.innerHTML = ''; return; }
+    this.sendSignal({type: 'call-left', from: this.myIdx});
+    this._teardown();
+    this.root.innerHTML = '';
+  }
+  minimise() { if (this.state === 'active') { this.min = true; this.render(); } }
+  _tick() {
+    clearInterval(this.timer);
+    this.timer = setInterval(() => {
+      const el = this.root.querySelector('[data-call-time]');
+      if (el && this.startedAt)
+        el.textContent = formatTime(Math.floor((Date.now() - this.startedAt) / 1000)) +
+          (this.muted && !this.min ? ' · muted' : '');
+    }, 1000);
+    clearInterval(this.speakTimer);
+    this.speakTimer = setInterval(() => this._speaking(), 250);
+  }
+  _speaking() {
+    /* Speaking rings via analyser RMS, best-effort. */
+    try {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return;
+      this.audioCtx ??= new AC();
+      const check = (key, stream) => {
+        if (!stream?.getAudioTracks().length) return false;
+        let a = this.analysers.get(key);
+        if (!a) {
+          const src = this.audioCtx.createMediaStreamSource(stream);
+          const analyser = this.audioCtx.createAnalyser();
+          analyser.fftSize = 512;
+          src.connect(analyser);
+          a = {analyser, data: new Uint8Array(analyser.frequencyBinCount)};
+          this.analysers.set(key, a);
+        }
+        a.analyser.getByteTimeDomainData(a.data);
+        let sum = 0;
+        for (const v of a.data) sum += (v - 128) * (v - 128);
+        return Math.sqrt(sum / a.data.length) > 8;
+      };
+      this.root.querySelectorAll('[data-tile-idx]').forEach(el => {
+        const idx = +el.dataset.tileIdx;
+        const pl = this.getPlayers()[idx];
+        const stream = idx === this.myIdx ? this.stream : this.remoteStreams.get(pl?.peerId);
+        el.classList.toggle('speaking', Boolean(stream) && check(idx, stream) &&
+          !(idx === this.myIdx && this.muted));
+      });
+    } catch { /* best-effort */ }
+  }
+  _names() { return this.getPlayers().map(p => p.name); }
+  _tile(idx, isLocal, names) {
+    const name = isLocal ? `${names[idx] ?? 'You'} (you)` : names[idx] ?? 'Player';
+    const pl = this.getPlayers()[idx];
+    const hasRemote = !isLocal && this.remoteStreams.has(pl?.peerId);
+    const showVideo = this.video && (isLocal ? (this.stream && this.camOn) : hasRemote);
+    const ringing = this.state === 'ringing' || this.state === 'calling';
+    return `<div class="call-tile" data-tile-idx="${idx}">
+      ${showVideo
+        ? `<video autoplay playsinline muted ${isLocal ? 'class="mirror" data-local-video' : `data-remote-video="${esc(pl.peerId)}"`}
+             aria-label="${isLocal ? 'Your camera preview' : `${esc(name)} camera`}"></video>`
+        : `<div class="call-avatar${ringing ? ' call-ring' : ''}" style="background:${GRADIENTS[idx % 4]}" aria-hidden="true">${esc((names[idx] ?? '?').trim()[0]?.toUpperCase() ?? '?')}</div>`}
+      <span class="call-tile-name">${isLocal && this.muted ? '<span aria-label="You are muted">🔇</span>' : ''}${esc(name)}</span>
+    </div>`;
+  }
+  render() {
+    if (this.state === 'idle') {
+      this.root.innerHTML = this.flash
+        ? `<div class="call-flash" role="status"><p>📞 ${esc(this.flash)}</p></div>` : '';
+      return;
+    }
+    const names = this._names();
+    const participants = [...this.participants].sort((a, b) => a - b);
+    const others = participants.filter(i => i !== this.myIdx);
+    const callerName = names[this.callerIdx] ?? 'Friend';
+    const title = this.state === 'ringing' ? callerName
+      : others.length === 1 ? names[others[0]] ?? 'Friend'
+      : others.length > 1 ? `Group call · ${participants.length}` : 'Calling…';
+    const secs = this.startedAt ? Math.floor((Date.now() - this.startedAt) / 1000) : 0;
+    const statusText = this.state === 'calling'
+      ? `calling ${names.filter((_, i) => i !== this.myIdx).join(', ')}…`
+      : this.state === 'ringing' ? `incoming ${this.video ? 'video' : 'voice'} call`
+      : formatTime(secs);
+    const audioEls = others.map(i => {
+      const pl = this.getPlayers()[i];
+      return pl?.peerId && this.remoteStreams.has(pl.peerId)
+        ? `<audio autoplay playsinline class="call-audio" data-remote-audio="${esc(pl.peerId)}"></audio>` : '';
+    }).join('');
+
+    if (this.min && this.state !== 'ringing') {
+      this.root.innerHTML = `${audioEls}<div class="call-bar-wrap"><div class="call-bar">
+        <button type="button" id="call-open" class="call-bar-main" aria-label="Return to call with ${esc(title)}">
+          <span class="call-bar-avatars" aria-hidden="true">${(others.length ? others : [this.myIdx]).slice(0, 3)
+            .map(i => `<span class="call-bar-avatar" style="background:${GRADIENTS[i % 4]}">${esc((names[i] ?? '?').trim()[0]?.toUpperCase() ?? '?')}</span>`).join('')}</span>
+          <span class="call-bar-text">
+            <span class="call-bar-title">${esc(title)}</span>
+            <span class="call-bar-sub"><span data-call-time>${this.state === 'active' ? formatTime(secs) : 'calling…'}</span>${this.muted ? ' · muted' : ''} · tap to return</span>
+          </span>
+        </button>
+        ${signalIcon('good')}
+        <button type="button" id="call-end" class="call-bar-end" aria-label="End call">${phoneIcon(true)}</button>
+      </div></div>`;
+    } else {
+      const showLocalTile = others.length !== 1;
+      const tileCount = others.length + (showLocalTile ? 1 : 0);
+      const gridClass = tileCount <= 1 ? 'g1' : tileCount === 2 ? 'g2' : 'g4';
+      const waiting = this.state === 'active' && participants.length < names.length
+        ? `<p class="call-waiting">Waiting for ${names.filter((_, i) => !participants.includes(i)).map(esc).join(', ')} to join…</p>` : '';
+      const controls = this.state === 'ringing'
+        ? `<div class="call-controls-row incoming">
+            <div class="call-ctl">
+              <button type="button" id="call-decline" class="call-ctl-btn big end" aria-label="Decline call">${phoneIcon(true)}</button>
+              <span class="call-ctl-label">Decline</span></div>
+            <div class="call-ctl">
+              <button type="button" id="call-accept" class="call-ctl-btn big accept call-pulse" aria-label="Accept call">${this.video ? videoIcon(false) : phoneIcon(false)}</button>
+              <span class="call-ctl-label">Accept</span></div>
+          </div>`
+        : `<div class="call-controls-row">
+            <div class="call-ctl">
+              <button type="button" id="call-mute" class="call-ctl-btn${this.muted ? ' off' : ''}"
+                aria-label="${this.muted ? 'Unmute microphone' : 'Mute microphone'}" aria-pressed="${this.muted}">${micIcon(this.muted)}</button>
+              <span class="call-ctl-label">${this.muted ? 'Unmute' : 'Mute'}</span></div>
+            ${this.video ? `
+            <div class="call-ctl">
+              <button type="button" id="call-cam" class="call-ctl-btn${!this.camOn ? ' off' : ''}"
+                aria-label="${this.camOn ? 'Turn camera off' : 'Turn camera on'}" aria-pressed="${!this.camOn}">${videoIcon(!this.camOn)}</button>
+              <span class="call-ctl-label">${this.camOn ? 'Camera' : 'Camera off'}</span></div>
+            <div class="call-ctl">
+              <button type="button" id="call-flip" class="call-ctl-btn" aria-label="Flip camera">${flipIcon}</button>
+              <span class="call-ctl-label">Flip</span></div>
+            <div class="call-ctl">
+              <button type="button" id="call-pip" class="call-ctl-btn" aria-label="Picture in picture">${pipIcon}</button>
+              <span class="call-ctl-label">PiP</span></div>` : ''}
+            <div class="call-ctl">
+              <button type="button" id="call-end" class="call-ctl-btn end" aria-label="End call">${phoneIcon(true)}</button>
+              <span class="call-ctl-label">End</span></div>
+          </div>`;
+      this.root.innerHTML = `<div class="call-screen" role="dialog"
+          aria-label="${this.video ? 'Video' : 'Voice'} call with ${esc(title)}">
+        ${audioEls}
+        <div class="call-top">
+          ${this.state !== 'ringing'
+            ? `<button type="button" id="call-min" class="call-min-btn" aria-label="Minimize call">${chevronIcon}</button>`
+            : '<span class="call-top-spacer"></span>'}
+          <span class="call-encrypted">${this.video ? '📹 Video call' : '📞 Voice call'} · 🔒 Encrypted ${signalIcon('good')}</span>
+          <span class="call-top-spacer"></span>
+        </div>
+        <div class="call-title-wrap">
+          <p class="call-title">${esc(title)}</p>
+          <p class="call-status" role="status" ${this.state === 'active' ? 'data-call-time' : ''}>${esc(statusText)}${this.state === 'active' && this.muted ? ' · muted' : ''}</p>
+          ${waiting}
+        </div>
+        <div class="call-grid ${gridClass}">
+          ${others.map(i => this._tile(i, false, names)).join('')}
+          ${showLocalTile && this.state !== 'ringing' ? this._tile(this.myIdx, true, names) : ''}
+          ${others.length === 0 && this.state !== 'ringing' ? this._tile(this.myIdx, true, names) : ''}
+        </div>
+        ${this.video && this.stream && this.state !== 'ringing' && !showLocalTile && this.camOn
+          ? '<video autoplay playsinline muted data-local-video class="call-pip" aria-label="Your camera preview"></video>' : ''}
+        <div class="call-controls">${controls}</div>
+      </div>`;
+    }
+    this._attach();
+    this._wire();
+  }
+  _attach() {
+    const local = this.root.querySelector('[data-local-video]');
+    if (local && this.stream && local.srcObject !== this.stream) {
+      local.srcObject = this.stream; local.play().catch(() => {});
+    }
+    this.root.querySelectorAll('[data-remote-video],[data-remote-audio]').forEach(el => {
+      const stream = this.remoteStreams.get(el.dataset.remoteVideo || el.dataset.remoteAudio);
+      if (stream && el.srcObject !== stream) { el.srcObject = stream; el.play().catch(() => {}); }
+    });
+  }
+  _wire() {
+    const q = id => this.root.querySelector(id);
+    q('#call-end')?.addEventListener('click', () => this.end());
+    q('#call-min')?.addEventListener('click', () => { this.min = true; this.render(); });
+    q('#call-open')?.addEventListener('click', () => { this.min = false; this.render(); });
+    q('#call-mute')?.addEventListener('click', () => {
+      const t = this.stream?.getAudioTracks()[0];
+      if (t) { t.enabled = !t.enabled; this.muted = !t.enabled; }
+      this.render();
+    });
+    q('#call-cam')?.addEventListener('click', () => {
+      const t = this.stream?.getVideoTracks()[0];
+      if (t) { t.enabled = !t.enabled; this.camOn = t.enabled; }
+      this.render();
+    });
+    q('#call-flip')?.addEventListener('click', async () => {
+      this.facing = this.facing === 'user' ? 'environment' : 'user';
+      try {
+        const fresh = await navigator.mediaDevices.getUserMedia({
+          video: {facingMode: this.facing, width: {ideal: 640}, height: {ideal: 360},
+            frameRate: {ideal: 20, max: 24}}});
+        const track = fresh.getVideoTracks()[0];
+        const old = this.stream.getVideoTracks()[0];
+        this.calls.forEach(c => c.peerConnection?.getSenders()
+          .find(s => s.track?.kind === 'video')?.replaceTrack(track).catch(() => {}));
+        if (old) { this.stream.removeTrack(old); old.stop(); }
+        this.stream.addTrack(track);
+        this.render();
+      } catch { /* flip is best-effort */ }
+    });
+    q('#call-pip')?.addEventListener('click', () => {
+      const el = this.root.querySelector('[data-remote-video]');
+      try {
+        if (document.pictureInPictureElement) document.exitPictureInPicture();
+        else el?.requestPictureInPicture();
+      } catch { /* PiP is best-effort */ }
+    });
+    q('#call-accept')?.addEventListener('click', async () => {
+      this.stopTone?.(); this.stopTone = null;
+      try {
+        await this.accept(this.video);
+        if (this.pending) {
+          this.pending.answer(this.stream);
+          this.calls.set(this.pending.peer, this.pending);
+          this.pending.on('stream', s => this._remote(this.pending.peer, s));
+          this._cap(this.pending);
+          this.pending = null;
+        }
+        this.sendSignal({type: 'call-accepted', from: this.myIdx});
+      } catch { this._flash('Allow microphone/camera'); this._teardown(); this.render(); }
+    });
+    q('#call-decline')?.addEventListener('click', () => {
+      this.stopTone?.(); this.stopTone = null;
+      this.state = 'idle'; this.root.innerHTML = '';
+      this.sendSignal({type: 'call-declined', from: this.myIdx});
+      this._changed();
+    });
+  }
 }
