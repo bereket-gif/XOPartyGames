@@ -1,23 +1,83 @@
-import {GAMES,esc,COLORS} from '../js/config.js';
-export function lobbyScreen(party,myIdx,isHost){
- const g=GAMES.find(x=>x.id===party.game);
- return `<h1>Lobby</h1>
- ${party.code?`<div class="card"><p style="text-align:center">Share this code</p><div class="code">${esc(party.code)}</div>
- <div class="row" style="justify-content:center"><button data-action="copy">Copy code</button>
- <button data-action="share" class="alt">Share link</button></div></div>`:''}
- <div class="card"><h2>${g.name}</h2>
- <p>${party.players.length}/${party.max} players</p>
- ${party.players.map((p,i)=>`<span class="pill" style="border:2px solid ${COLORS[i]}">${esc(p.name)}${i===myIdx?' (you)':''}${i===0?' 👑':''}</span>`).join('')}
- ${party.players.length<party.max?'<p class="sub">Waiting for players…</p>':''}
- <div class="row"><button data-action="call-voice" class="green">📞 Voice call</button>
- <button data-action="call-video" class="green">📹 Video call</button></div>
- ${isHost?`<label>Change game</label><select id="lobby-game">${GAMES.map(x=>`<option value="${x.id}" ${x.id===party.game?'selected':''}>${x.name}</option>`).join('')}</select>
- <button data-action="start" class="green" style="width:100%" ${party.players.length<2?'disabled':''}>Start Game</button>`
- :'<p class="sub">Waiting for host to start…</p>'}
- <button data-action="leave" class="red">Leave</button></div>`;
+/* Lobby + Change-game window — same layout/copy as preview Lobby.tsx
+   and components/GamePickerWindow.tsx. */
+import {gameMax, gameName, playerColor, esc} from '../js/config.js';
+import {gameCards, playerCountPicker} from './home.js';
+
+export function lobbyScreen(party, myIdx, {copied, callBusy, error}) {
+  const joined = party.players.length;
+  const missing = party.max - joined;
+  const isHost = myIdx === 0;
+  const canCall = joined >= 2;
+  const cols = party.max <= 2 ? 'c2' : party.max === 3 ? 'c3' : 'c4';
+  const slots = Array.from({length: party.max}, (_, i) => {
+    const p = party.players[i];
+    return `<div class="slot">
+      <p class="slot-face" aria-hidden="true">${p ? '😀' : '⏳'}</p>
+      <p class="slot-name" style="color:${p ? playerColor(i) : 'var(--dim)'}">${p ? esc(p.name) + (i === myIdx ? ' (you)' : '') : `Player ${i + 1}`}</p>
+      <p class="slot-sub">${p ? (i === 0 ? 'Host' : 'Joined ✓') : 'Waiting…'}</p>
+    </div>`;
+  }).join('');
+
+  return `<div class="lobby">
+    <div class="lobby-card">
+      <p class="lobby-title">${missing > 0
+        ? `${party.max}-player ${gameName(party.game)} — waiting for ${missing} more`
+        : `🎉 Everyone is here! ${isHost ? 'Pick a game and start.' : 'The host picks the game.'}`}</p>
+      <div class="slot-grid ${cols}">${slots}</div>
+      ${missing > 0 && party.code ? `
+        <button type="button" data-action="copy" class="code-big" aria-label="Copy party code ${esc(party.code)}">${esc(party.code)}</button>
+        <p class="copy-hint">${copied ? 'Copied! Send it to your friends 📩' : 'Tap to copy. They open this page, enter their username and this code.'}</p>
+        <p class="waiting" role="status">Waiting for ${missing} more player${missing > 1 ? 's' : ''}
+          <span class="pulse-dot"></span><span class="pulse-dot" style="animation-delay:.2s"></span><span class="pulse-dot" style="animation-delay:.4s"></span></p>` : ''}
+    </div>
+
+    ${canCall && !callBusy ? `
+      <div class="call-row">
+        <button type="button" data-action="call-voice" class="call-btn voice"
+          aria-label="${party.max > 2 ? 'Group voice call everyone' : 'Voice call'}">📞 ${party.max > 2 ? 'Group voice call' : 'Voice call'}</button>
+        <button type="button" data-action="call-video" class="call-btn video"
+          aria-label="${party.max > 2 ? 'Group video call everyone' : 'Video call'}">📹 ${party.max > 2 ? 'Group video call' : 'Video call'}</button>
+      </div>
+      <p class="hint bold">${party.max > 2
+        ? 'Call everyone before you start — the group call keeps going while you play.'
+        : 'Call before you start — the call keeps going while you play.'}</p>` : ''}
+
+    <h2 class="section">${isHost ? 'Choose the game' : 'Game'}</h2>
+    <div class="card-grid" role="radiogroup" aria-label="Choose a game">
+      ${gameCards({selected: party.game, joined, disabled: !isHost, action: 'lobby-game'})}
+    </div>
+
+    ${isHost ? `
+      ${playerCountPicker(party.game, party.max, joined, 'lobby-count')}
+      <button type="button" data-action="start" class="big-btn" ${missing > 0 ? 'disabled' : ''}>
+        ${missing > 0 ? `Waiting for ${missing} more player${missing > 1 ? 's' : ''}…`
+          : `▶ Start ${party.max}-player ${gameName(party.game)}`}</button>
+      ${missing > 0 && joined >= 2 && gameMax(party.game) > 2
+        ? `<p class="hint bold">Someone not coming? Lower “How many players?” to ${joined} and start now.</p>` : ''}`
+    : `<p class="wait-host" role="status">Waiting for ${esc(party.players[0]?.name ?? 'the host')} to start ${gameName(party.game)}…</p>`}
+    ${error ? `<p role="alert" class="error">${esc(error)}</p>` : ''}
+  </div>`;
 }
-export function gamePicker(current){
- return `<div class="overlay"><h2>🎮 Change game</h2>
- ${GAMES.map(g=>`<button data-action="pick-game" data-game="${g.id}" style="width:min(340px,90%)">${g.name}</button>`).join('')}
- <button data-action="close-picker" class="alt">Keep playing</button></div>`;
+
+/* Change game: closes the current game, options open as a new window. */
+export function gamePickerWindow({current, joined, selected, count, canLobby}) {
+  const waiting = count - joined;
+  return `<div class="picker-window" role="dialog" aria-modal="true" aria-label="Change game">
+    <div class="picker-inner">
+      <div class="picker-head">
+        <h2>🎮 Change game</h2>
+        <button type="button" data-action="close-picker" class="picker-close" aria-label="Close game options">✕</button>
+      </div>
+      <p class="picker-sub">Pick a game and how many players — this one closes and the new game opens right away. Your score stays.${joined > 2 ? ` ${joined} players are here, so XO and Connect 4 are closed.` : ''}</p>
+      <div class="picker-grid" role="radiogroup" aria-label="Choose a game">
+        ${gameCards({selected, joined, action: 'picker-game', picker: {current}})}
+      </div>
+      ${playerCountPicker(selected, count, joined, 'picker-count')}
+      <button type="button" data-action="picker-start" class="big-btn">
+        ${waiting > 0 ? `Open ${gameName(selected)} lobby — wait for ${waiting} more`
+          : `▶ Start ${count}-player ${gameName(selected)}`}</button>
+      <button type="button" data-action="close-picker" class="big-btn surface">Keep playing ${gameName(current)}</button>
+      ${canLobby ? '<button type="button" data-action="picker-lobby" class="back-lobby">Back to lobby instead</button>' : ''}
+    </div>
+  </div>`;
 }
