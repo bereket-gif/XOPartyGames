@@ -5,7 +5,7 @@ import {GAMES, gameMax, gameName, esc} from '../js/config.js';
 /* Preview PlayerCountPicker, shared by home / lobby / change-game window. */
 export function playerCountPicker(game, count, min = 2, action = 'pick-count') {
   if (gameMax(game) === 2) {
-    return `<p class="count-note">${gameName(game)} is a 2-player game. Ludo, Dice Race and Rock Paper Scissors take 2–4 players.</p>`;
+    return `<p class="count-note">${gameName(game)} is a 2-player game. Ludo, Dice Race and Rock Paper Scissors take 2–4 players. Pool is 8-ball for 2.</p>`;
   }
   return `<h2 class="section">How many players?</h2>
   <div class="count-grid" role="radiogroup" aria-label="Choose how many players">
@@ -34,8 +34,25 @@ export function gameCards({selected, joined = 0, disabled = false, action = 'pic
 }
 
 export function homeScreen(s) {
-  const {username, extraNames, game, playerCount, mode, joinCode, error, busy, notice} = s;
-  const localInputs = mode === 'local' ? `
+  const {username, extraNames, game, playerCount, mode, joinCode, error, busy, notice, nearby, nearbyStatus, nearbyCode, nearbyPeers} = s;
+  const filter = (nearbyCode || '').replace(/^GW-?/, '');
+  const peers = (nearbyPeers || [])
+    .filter(p => !filter || (p.code || '').includes(filter));
+  const localInputs = mode === 'nearby' ? `
+    <button type="button" data-action="nearby-create" class="big-btn" ${busy ? 'disabled' : ''}>
+      ${busy === 'nearby-create' ? 'Starting…' : `📡 Host ${playerCount}-Player Nearby Party`}</button>
+    ${nearbyStatus ? `<p id="nearby-status" class="hint bold" role="status">${esc(nearbyStatus)}</p>` : ''}
+    <div class="or-join" aria-hidden="true"><div class="line"></div><span>OR JOIN A HOST</span><div class="line"></div></div>
+    <label class="label" for="nearby-code" style="margin-top:0">Host code (optional filter)</label>
+    <div class="join-row">
+      <input id="nearby-code" class="join-code" value="${esc(nearbyCode || '')}" placeholder="GW-____" autocapitalize="characters" maxlength="7">
+      <button type="button" data-action="nearby-scan" class="join-btn" ${busy ? 'disabled' : ''}>📡 Scan nearby</button>
+    </div>
+    ${nearbyStatus ? `<p class="hint bold" role="status">${esc(nearbyStatus)}</p>` : ''}
+    ${peers.map(p => `<button type="button" data-action="nearby-join" data-address="${esc(p.address || p.btAddress || ('GW-' + p.code))}" class="big-btn surface" ${busy ? 'disabled' : ''}>
+        ${p.code ? `📡 Join GW-${esc(p.code)}` : `📡 Join ${esc(p.name || 'nearby phone')}`}${p.code && p.name ? ' · ' + esc(p.name) : ''}</button>`).join('')}
+`
+  : mode === 'local' ? `
     ${extraNames.slice(0, playerCount - 1).map((name, i) => `
       <label class="label label-tight" for="player${i + 2}">Player ${i + 2} username</label>
       <input id="player${i + 2}" class="text-input extra-name" data-i="${i}" value="${esc(name)}"
@@ -61,7 +78,7 @@ export function homeScreen(s) {
       <div class="hero-tile hero-o floaty">○</div>
     </div>
     <h1 class="title">Play together,<br>from anywhere</h1>
-    <p class="subtitle">Pick a game, <strong>choose how many players</strong>, then battle online with a party code or pass one phone around. Just usernames, no password.</p>
+    <p class="subtitle">Pick a game, <strong>choose how many players</strong>, then battle online with a party code${nearby ? ', nearby with no internet,' : ''} or pass one phone around. Just usernames, no password.</p>
 
     <label class="label" for="username">${mode === 'local' ? 'Player 1 username' : 'Your username'}</label>
     <input id="username" class="text-input" value="${esc(username)}" placeholder="e.g. Bereket" autocomplete="nickname" maxlength="20">
@@ -87,6 +104,13 @@ export function homeScreen(s) {
         <span class="pick-name">${playerCount} Player Same Phone</span>
         <span class="pick-blurb">Pass the phone each turn</span>
       </button>
+      ${nearby ? `<button type="button" role="radio" aria-checked="${mode === 'nearby'}" data-action="home-mode" data-mode="nearby"
+        class="pick-card wide${mode === 'nearby' ? ' selected' : ''}">
+        <span class="pick-top"><span class="pick-symbol" aria-hidden="true">📡</span>
+        <span class="pick-badge">No internet</span></span>
+        <span class="pick-name">${playerCount} Player Nearby</span>
+        <span class="pick-blurb">No internet, play nearby</span>
+      </button>` : ''}
     </div>
     ${localInputs}
     ${error ? `<p role="alert" class="error">${esc(error)}</p>` : ''}

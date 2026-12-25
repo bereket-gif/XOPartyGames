@@ -3,11 +3,11 @@
 import {gameMax, gameName, playerColor, esc} from '../js/config.js';
 import {gameCards, playerCountPicker} from './home.js';
 
-export function lobbyScreen(party, myIdx, {copied, callBusy, error}) {
+export function lobbyScreen(party, myIdx, {copied, callBusy, error, mode, nearbyInfo}) {
   const joined = party.players.length;
   const missing = party.max - joined;
   const isHost = myIdx === 0;
-  const canCall = joined >= 2;
+  const canCall = joined >= 2 && mode === 'online'; // no call over Nearby
   const cols = party.max <= 2 ? 'c2' : party.max === 3 ? 'c3' : 'c4';
   const slots = Array.from({length: party.max}, (_, i) => {
     const p = party.players[i];
@@ -24,7 +24,16 @@ export function lobbyScreen(party, myIdx, {copied, callBusy, error}) {
         ? `${party.max}-player ${gameName(party.game)} — waiting for ${missing} more`
         : `🎉 Everyone is here! ${isHost ? 'Pick a game and start.' : 'The host picks the game.'}`}</p>
       <div class="slot-grid ${cols}">${slots}</div>
-      ${missing > 0 && party.code ? `
+      ${mode === 'nearby' && isHost && nearbyInfo ? `
+        <div class="nearby-join">
+          <strong class="nearby-code-big">${esc(nearbyInfo.code || 'GW-…')}</strong>
+          <p class="nearby-steps">${nearbyInfo.nearby?.groupReady
+            || nearbyInfo.bluetooth?.btState === 'hosting'
+            || nearbyInfo.hotspot?.hotspotState === 'on'
+            ? '✅ Ready — waiting for friends…'
+            : '⏳ Starting…'}</p>
+        </div>` : ''}
+      ${missing > 0 && party.code && mode !== 'nearby' ? `
         <button type="button" data-action="copy" class="code-big" aria-label="Copy party code ${esc(party.code)}">${esc(party.code)}</button>
         <p class="copy-hint">${copied ? 'Copied! Send it to your friends 📩' : 'Tap to copy. They open this page, enter their username and this code.'}</p>
         <p class="waiting" role="status">Waiting for ${missing} more player${missing > 1 ? 's' : ''}
@@ -66,7 +75,7 @@ export function gamePickerWindow({current, joined, selected, count, canLobby}) {
         <h2>🎮 Change game</h2>
         <button type="button" data-action="close-picker" class="picker-close" aria-label="Close game options">✕</button>
       </div>
-      <p class="picker-sub">Pick a game and how many players — this one closes and the new game opens right away. Your score stays.${joined > 2 ? ` ${joined} players are here, so XO and Connect 4 are closed.` : ''}</p>
+      <p class="picker-sub">Pick a game and how many players — this one closes and the new game opens right away. Your score stays.${joined > 2 ? ` ${joined} players are here, so XO, Connect 4 and Pool are closed.` : ''}</p>
       <div class="picker-grid" role="radiogroup" aria-label="Choose a game">
         ${gameCards({selected, joined, action: 'picker-game', picker: {current}})}
       </div>

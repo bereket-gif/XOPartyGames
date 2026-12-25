@@ -27,10 +27,13 @@ function confetti() {
 export function gameScreen(party, myIdx, boardHtml, opts) {
   const s = party.gs;
   const finished = opts.finished;
-  const iWon = finished && s.winner === myIdx && opts.mode === 'online';
+  const iWon = finished && s.winner === myIdx && opts.mode !== 'local';
   const active = !finished && party.game !== 'rps' ? (s.turn ?? null) : null;
   const header = opts.mode === 'local'
     ? `<span class="code-chip">👥 ${party.players.length} Player · same phone</span>`
+    : opts.mode === 'nearby'
+    ? `<span class="code-chip">📡 ${esc(party.code || '')}</span>
+       <span class="count-chip">${party.players.length}/${party.max} 👥</span>`
     : `<span class="code-chip">${esc(party.code || '')}</span>
        <button type="button" data-action="copy" class="copy-btn" aria-label="Copy party code">${opts.copied ? 'Copied ✓' : 'Copy'}</button>
        <span class="count-chip">${party.players.length}/${party.max} 👥</span>`;
@@ -39,7 +42,7 @@ export function gameScreen(party, myIdx, boardHtml, opts) {
         aria-label="${party.players.length > 2 ? 'Group voice call everyone' : 'Voice call'}">📞</button>
       <button type="button" data-action="call-video" class="icon-call video"
         aria-label="${party.players.length > 2 ? 'Group video call everyone' : 'Video call'}">📹</button>` : '';
-  const host = opts.mode === 'online' && opts.isHost;
+  const host = opts.mode !== 'local' && opts.isHost;
   const leave = opts.confirmLeave
     ? `<span class="leave-confirm">
          <button type="button" data-action="leave-yes" class="leave-yes" ${opts.closing ? 'disabled' : ''}
@@ -68,11 +71,11 @@ export function gameScreen(party, myIdx, boardHtml, opts) {
 }
 
 /* Header-only shell used above the lobby (preview PartyScreen header). */
-export function partyHeader(party, myIdx, {copied, confirmLeave, callBusy, isHost, closing}) {
+export function partyHeader(party, myIdx, {copied, confirmLeave, callBusy, isHost, closing, mode}) {
   return `<div class="party-head">
     <div class="head-left">
-      <span class="code-chip">${esc(party.code || '')}</span>
-      <button type="button" data-action="copy" class="copy-btn" aria-label="Copy party code">${copied ? 'Copied ✓' : 'Copy'}</button>
+      <span class="code-chip">${mode === 'nearby' ? '📡 ' : ''}${esc(party.code || '')}</span>
+      ${mode === 'nearby' ? '' : `<button type="button" data-action="copy" class="copy-btn" aria-label="Copy party code">${copied ? 'Copied ✓' : 'Copy'}</button>`}
       <span class="count-chip">${party.players.length}/${party.max} 👥</span>
     </div>
     <span class="head-right">${confirmLeave
