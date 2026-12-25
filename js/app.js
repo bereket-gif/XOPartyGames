@@ -306,7 +306,17 @@ app.addEventListener('input', e => {
     e.target.value = home.joinCode;
   }
 });
+let instantRollAt = 0;
+app.addEventListener('pointerdown', e => {
+  const moveEl = e.target.closest?.('[data-move="roll"]');
+  if (!moveEl || moveEl.disabled || !party?.gs) return;
+  if (party.game !== 'dice' && party.game !== 'ludo') return;
+  e.preventDefault();
+  instantRollAt = Date.now();
+  doAction({type: 'roll'}); // instant: pass turn on touch, no click delay
+});
 app.addEventListener('click', async e => {
+  if (Date.now() - instantRollAt < 700 && e.target.closest?.('[data-move="roll"]')) return;
   const pawnEl = e.target.closest('[data-pawn]');
   if (pawnEl) { doAction({type: 'pawn', i: +pawnEl.dataset.pawn}); return; }
   const moveEl = e.target.closest('[data-move]');
