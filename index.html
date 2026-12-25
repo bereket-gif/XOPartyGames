@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang="en"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
-<title>ጓደኛዬ</title><meta name="theme-color" content="#e8e5ff">
+<title>ጓደኛዬ</title><meta name="gwadegnaye-build" content="2026-12-25.26"><meta name="theme-color" content="#e8e5ff">
 <link rel="icon" href="favicon.ico" sizes="any"><link rel="icon" type="image/png" sizes="192x192" href="favicon.png"><link rel="apple-touch-icon" href="apple-touch-icon.png">
 <link rel="stylesheet" href="css/app.css">
 <script>document.addEventListener('gesturestart',function(e){e.preventDefault()});document.addEventListener('dblclick',function(e){e.preventDefault()},{passive:false});</script>
@@ -18,5 +18,17 @@ document.getElementById('theme-toggle').addEventListener('click',function(){var 
 </script>
 <div id="app"></div>
 <div id="call-root"></div>
+<script>
+// Never leave a blank screen: if the module app has not rendered in 5s
+// (old WebView, blocked module), show a retry instead of lavender.
+window.__bootTimer=setTimeout(function(){
+  var app=document.getElementById('app');
+  if(app&&!app.children.length){
+    app.innerHTML='<div id="boot-fallback" style="font-family:sans-serif;text-align:center;padding:48px 24px;color:#3b3670">'
+      +'<h2>ጓደኛዬ</h2><p>Could not start. Tap retry.</p>'
+      +'<button onclick="location.reload()" style="font-size:18px;padding:12px 32px;border:0;border-radius:999px;background:#6c5ce7;color:#fff">Retry</button></div>';
+  }
+},5000);
+</script>
 <script type="module" src="js/app.js"></script>
 </body></html>
