@@ -20,6 +20,10 @@ function currentBuild() {
   return document.querySelector('meta[name="gwadegnaye-build"]')
     ?.content || '';
 }
+function currentVersion() {
+  return document.querySelector('meta[name="gwadegnaye-version"]')
+    ?.content || window.GwadegnayeApp?.getVersionName?.() || '';
+}
 function compareBuilds(a, b) {
   const pa = String(a || '').split(/[.-]/), pb = String(b || '').split(/[.-]/);
   for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
@@ -56,8 +60,8 @@ function showBlock(info) {
     + 'A new version of ጓደኛዬ is ready. Updating inside the app '
     + 'to keep playing — no download, no install.</div>'
     + '<div style="opacity:.6;font-size:14px">You have '
-    + (currentBuild() || 'old version') + ' · Latest '
-    + (info.build || ('v' + info.name)) + '</div>'
+    + (currentVersion() ? 'v' + currentVersion() : (currentBuild() || 'old version'))
+    + ' · Latest v' + info.name + '</div>'
     + '<div id="force-update-status" style="opacity:.9;font-size:15px">'
     + 'Checking for updates…</div>'
     + '<button id="force-update-btn" style="background:#7c5cff;'
