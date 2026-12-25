@@ -236,7 +236,7 @@ export const ludo = {
       <div class="ludo-board" role="grid" aria-label="Ludo board with 8 safe star squares">
         ${bases}
         <div class="ludo-cells" aria-hidden="true">${cells}</div>
-        <div class="ludo-centre" aria-hidden="true" style="background:conic-gradient(from 45deg,${LUDO_SEATS[1].main} 0 25%,${LUDO_SEATS[2].main} 0 50%,${LUDO_SEATS[3].main} 0 75%,${LUDO_SEATS[0].main} 0)"></div>
+        <div class="ludo-centre" aria-hidden="true" style="background:conic-gradient(from 45deg,${LUDO_SEATS[2].main} 0 25%,${LUDO_SEATS[3].main} 0 50%,${LUDO_SEATS[0].main} 0 75%,${LUDO_SEATS[1].main} 0)"></div>
         ${pawnEls}
       </div>
 
