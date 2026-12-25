@@ -46,14 +46,33 @@ const BASE_SLOTS = [
   [[10.6,10.6],[10.6,12.6],[12.6,10.6],[12.6,12.6]],
   [[10.6,1.6],[10.6,3.6],[12.6,1.6],[12.6,3.6]],
 ];
-const CENTRE = [[6.5,6.5],[6.5,7.5],[7.5,7.5],[7.5,6.5]];
+/* Finished slots sit inside each seat's OWN centre triangle:
+   Red west, Green north, Yellow east, Blue south — never mixed.
+   NOTE: coords here are cell coords; render adds +0.5, so these are
+   (desired centre - 0.5). Writing absolute centres (7.5 = board centre)
+   shifted every finished pawn half a cell south-east into the next
+   triangle (red pawn landing in blue). Desired centres, e.g. Red:
+   [7.5,6.35] [7.11,6.6] [7.89,6.6] [7.5,6.92] — whole disc inside west. */
+const HOME_SLOTS = [
+  [[7.0,5.85],[6.61,6.1],[7.39,6.1],[7.0,6.42]],
+  [[5.85,7.0],[6.1,6.61],[6.1,7.39],[6.42,7.0]],
+  [[7.0,8.15],[7.39,7.9],[6.61,7.9],[7.0,7.58]],
+  [[8.15,7.0],[7.9,7.39],[7.9,6.61],[7.58,7.0]],
+];
 function pawnCoord(seat, pawn, pos) {
   if (pos === -1) return BASE_SLOTS[seat][pawn];
   if (pos <= 50) return TRACK[(LUDO_STARTS[seat] + pos) % 52];
   if (pos <= 55) return HOME_COLS[seat][pos - 51];
-  const [r, c] = CENTRE[seat];
-  return [r + (pawn % 2) * 0.45 - 0.22, c + Math.floor(pawn / 2) * 0.45 - 0.22];
+  return HOME_SLOTS[seat][pawn];
 }
+export const ludoPawnCoord = (player, count, pawn, pos) =>
+  pawnCoord(ludoSeat(player, count), pawn, pos);
+export const ludoRankLabel = r => ['🥇 1st','🥈 2nd','🥉 3rd','4th'][r] ?? `${r+1}th`;
+const nextTurn = (s, count, from) => {
+  let t = from;
+  do { t = (t + 1) % count; } while ((s.ranks ?? []).includes(t));
+  return t;
+};
 function cellStyle(row, col) {
   for (let seat = 0; seat < 4; seat++) {
     if (HOME_COLS[seat].some(([r, c]) => r === row && c === col))
@@ -76,9 +95,12 @@ function performMove(s, names, pawn, dice, auto) {
   const from = myPawns[pawn];
   const to = from === -1 ? 0 : from + dice;
   myPawns[pawn] = to;
+  s.ranks ??= [];
+  const path = from === -1 ? [-1, 0]
+    : Array.from({length: dice + 1}, (_, i) => from + i);
   s.awaitMove = false;
   if (from === -1) s.opened[p] = true; // opening help ends
-  const captured = [];
+  const captured = [], capturedPawns = [];
   const landedSafe = to <= 50 && LUDO_SAFE.has(ludoGlobalCell(p, count, to));
   if (to <= 50) {
     const cell = ludoGlobalCell(p, count, to);
@@ -88,14 +110,26 @@ function performMove(s, names, pawn, dice, auto) {
         their.forEach((pos, j) => {
           if (pos >= 0 && pos <= 50 && ludoGlobalCell(i, count, pos) === cell) {
             their[j] = -1; captured.push(names[i]);
+            capturedPawns.push({player: i, pawn: j, from: pos});
           }
         });
       });
     }
   }
-  if (myPawns.every(v => v === 56)) {
-    s.msg = `🏆 ${names[p]} brought all 4 pawns home!`;
-    s.winner = p;
+  s.moveSeq = (s.moveSeq ?? 0) + 1;
+  s.lastMove = {id: s.moveSeq, player: p, pawn, path, captured: capturedPawns};
+  if (myPawns.every(v => v === 56) && !s.ranks.includes(p)) {
+    s.ranks.push(p);
+    if (s.ranks.length >= count - 1) {
+      const last = names.findIndex((_, i) => !s.ranks.includes(i));
+      if (last >= 0) s.ranks.push(last);
+      s.winner = s.ranks[0];
+      s.msg = `🏆 ${s.ranks.map((i, r) => `${ludoRankLabel(r)} ${names[i]}`).join(' · ')}`;
+    } else {
+      s.msg = `${ludoRankLabel(s.ranks.length - 1)} — ${names[p]} finished! The rest keep playing for ${ludoRankLabel(s.ranks.length)}…`;
+      s.sixes = 0;
+      s.turn = nextTurn(s, count, p);
+    }
     return;
   }
   const reachedHome = to === 56;
@@ -113,19 +147,20 @@ function performMove(s, names, pawn, dice, auto) {
     : auto ? `${names[p]} rolled ${dice} — only one pawn could move.`
     : null;
   s.msg = auto && event ? `🤖 Auto-move: ${event}` : event;
-  if (!extra) s.turn = (p + 1) % count;
+  if (!extra) s.turn = nextTurn(s, count, p);
 }
 
 export const ludo = {
   init: (n, starter = 0) => ({
     pawns: Array.from({length: n}, () => [-1,-1,-1,-1]),
-    turn: starter, winner: null, draw: false,
+    turn: starter, winner: null, draw: false, ranks: [], lastMove: null, moveSeq: 0,
     dice: null, awaitMove: false, sixes: 0,
     openingRolls: Array(n).fill(0), opened: Array(n).fill(false),
     msg: null,
   }),
   move(s, p, a, names = []) {
-    if (s.winner !== null || s.turn !== p) return s;
+    s.ranks ??= [];
+    if (s.winner !== null || s.turn !== p || s.ranks.includes(p)) return s;
     const count = s.pawns.length;
     const nameOf = i => names[i] ?? `Player ${i + 1}`;
     if (a.type === 'roll' && !s.awaitMove) {
@@ -145,13 +180,13 @@ export const ludo = {
       if (streak >= 3) {
         s.sixes = 0;
         s.msg = `🎲🎲🎲 ${nameOf(p)} rolled 6 three times in a row — third 6 skipped, turn passes! 😱`;
-        s.turn = (p + 1) % count;
+        s.turn = nextTurn(s, count, p);
       } else if (options.length === 0) {
         s.sixes = 0;
         s.msg = myPawns.every(v => v === -1)
           ? `${nameOf(p)} rolled ${value} — need a 6 to leave home${openingAttempt > 0 ? ` (opening roll ${openingAttempt}/4, 6 guaranteed by roll 4 🎁)` : ''}. Turn auto-passed ⏭️`
           : `${nameOf(p)} rolled ${value} — no pawn can move. Turn auto-passed ⏭️`;
-        s.turn = (p + 1) % count;
+        s.turn = nextTurn(s, count, p);
       } else if (options.length === 1) {
         s.sixes = streak;
         performMove(s, names, options[0], value, true);
@@ -176,6 +211,7 @@ export const ludo = {
     const names = ctx.players.map(p => p.name);
     const count = names.length;
     const finished = s.winner !== null;
+    const ranks = s.ranks ?? [];
     const canAct = !finished && ctx.canAct;
     const movable = s.awaitMove && s.dice ? ludoMovable(s.pawns[s.turn] ?? [], s.dice) : [];
     const turnName = names[s.turn] ?? 'Player';
@@ -187,7 +223,8 @@ export const ludo = {
       const seat = ludoSeat(player, count);
       const color = LUDO_SEATS[seat].main;
       (s.pawns[player] ?? []).forEach((pos, pawn) => {
-        const [r, c] = pawnCoord(seat, pawn, pos);
+        const shown = ctx.pawnPosOverride?.[`${player}:${pawn}`] ?? pos;
+        const [r, c] = pawnCoord(seat, pawn, shown);
         const key = `${r.toFixed(1)},${c.toFixed(1)}`;
         const stackIdx = stacks.get(key) ?? 0;
         stacks.set(key, stackIdx + 1);
@@ -200,9 +237,9 @@ export const ludo = {
         const inner = `<span class="pawn-inner" style="background:${color}" aria-hidden="true">
           <span class="pawn-dot"></span>${onSafe ? '<span class="pawn-star">★</span>' : ''}</span>`;
         pawnEls += isMovable
-          ? `<button type="button" class="pawn movable pawn-bounce" data-pawn="${pawn}" style="${style}"
+          ? `<button type="button" class="pawn movable pawn-bounce" data-pawn="${pawn}" data-ludo-pawn="${player}:${pawn}" style="${style}"
                aria-label="Move ${esc(name)} pawn ${pawn + 1}${onSafe ? ', on a safe star' : ''}">${inner}</button>`
-          : `<span class="pawn${onSafe ? ' safe-ring' : ''}" style="${style}" role="img"
+          : `<span class="pawn${onSafe ? ' safe-ring' : ''}${shown === 56 ? ' pawn-home' : ''}" data-ludo-pawn="${player}:${pawn}" style="${style}" role="img"
                aria-label="${esc(name)} pawn ${pawn + 1}${pos === -1 ? ' in base' : pos === 56 ? ' home' : onSafe ? ' on a safe star, cannot be captured' : ''}">${inner}</span>`;
       });
     });
@@ -227,10 +264,11 @@ export const ludo = {
         const seat = ludoSeat(i, count);
         const home = (s.pawns[i] ?? []).filter(p => p === 56).length;
         const active = !finished && s.turn === i;
+        const rank = ranks.indexOf(i);
         return `<div class="ludo-player${active ? ' active' : ''}"
             ${active ? `style="border-color:${LUDO_SEATS[seat].main}"` : ''}>
           <p class="ludo-player-name" style="color:${LUDO_SEATS[seat].main}">● ${esc(name)}${ctx.myIdx === i ? ' (you)' : ''}</p>
-          <p class="ludo-player-home">🏠 ${home}/4 home</p></div>`;
+          <p class="ludo-player-home">${rank >= 0 ? `<span class="ludo-rank">${ludoRankLabel(rank)}</span>` : `🏠 ${home}/4 home`}</p></div>`;
       }).join('')}</div>
 
       <div class="ludo-board" role="grid" aria-label="Ludo board with 8 safe star squares">
