@@ -1,0 +1,28 @@
+{
+  "build": "2026-12-25.26",
+  "files": [
+    "index.html",
+    "css/app.css",
+    "js/app.js",
+    "js/config.js",
+    "js/firebase.js",
+    "js/firebase-config.js",
+    "js/update.js",
+    "js/nearby.js",
+    "screens/home.js",
+    "screens/lobby.js",
+    "screens/game.js",
+    "games/xo.js",
+    "games/connect4.js",
+    "games/rps.js",
+    "games/dice.js",
+    "games/ludo.js",
+    "games/pool.js",
+    "games/pool-rules.js",
+    "call/call.js",
+    "pool-arena.webp",
+    "favicon.ico",
+    "favicon.png",
+    "apple-touch-icon.png"
+  ]
+}
