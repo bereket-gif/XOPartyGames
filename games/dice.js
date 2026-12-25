@@ -38,7 +38,7 @@ export const dice = {
           </div></div>`;
       }).join('')}</div>
       <div class="dice-mid">
-        <div class="${s.last ? 'dice-shake' : ''}">${diceFace(s.last, 'lg')}</div>
+        <div>${diceFace(s.last, 'lg')}</div>
         <p class="dice-msg" role="status">${s.last
           ? `${ctx.myIdx !== null && s.lastRoller === ctx.myIdx ? 'You' : esc(rollerName)} rolled ${s.last}${s.last === 6 && !finished ? ' — roll again! 🔥' : ''}`
           : 'First to 30 wins. Roll a 6 to roll again!'}</p>
