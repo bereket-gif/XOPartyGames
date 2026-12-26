@@ -76,7 +76,9 @@ export class CallManager {
     this.timer = null; this.speakTimer = null; this.analysers = new Map();
     this.pendingOffers = new Map(); this.iceQueue = new Map();
     this.available = null; this.inGame = false;
+    this.remoteFacing = new Map(); this.pipFloating = false; this.nativePip = false;
     this.audioEls = new Map(); this.audioSink = null; this.iceRestarts = new Map();
+    window.__xoPipMode = on => { this.nativePip = !!on; document.body.classList.toggle('xo-native-pip', !!on); };
     // Autoplay policy: any tap (accept/start/mute/game) retries remote audio.
     try { document.addEventListener('pointerdown', () => this._playRemote(), true); } catch {}
   }
@@ -113,7 +115,7 @@ export class CallManager {
     this.camOn = video; this.muted = false;
     this.stream.getAudioTracks().forEach(t => { t.enabled = true; });
     this.stopTone = startTone('ringback');
-    this.sendSignal({type: 'call-invite', video, from: this.myIdx});
+    this.sendSignal({type: 'call-invite', video, from: this.myIdx, facing: this.facing});
     this.state = 'active'; this.startedAt = Date.now();
     this.render(); this._tick(); this._changed();
   }
@@ -273,6 +275,8 @@ export class CallManager {
     }
   }
   onSignal(msg) {
+    if (msg.facing && msg.from !== undefined) { const pl=this.getPlayers()[msg.from]; if(pl?.peerId) this.remoteFacing.set(pl.peerId,msg.facing); }
+    if (msg.type === 'call-facing') { this.render(); return; }
     if (msg.type === 'rtc-offer' && msg.to === this.t.myPeerId) {
       const fromUid = this.getPlayers()[msg.from]?.peerId;
       if (!fromUid) return;
@@ -356,7 +360,8 @@ export class CallManager {
     this.pendingOffers.clear(); this.iceQueue.clear(); this.iceRestarts.clear();
     this._syncAudio();
     this.stream?.getTracks().forEach(t => t.stop()); this.stream = null;
-    this.state = 'idle'; this.startedAt = null; this.min = false;
+    this.state = 'idle'; this.startedAt = null; this.min = false; this.pipFloating=false;
+    try { window.GwadegnayeApp?.setCallActive?.(false); } catch {}
     clearInterval(this.timer); clearInterval(this.speakTimer);
     this.stopTone?.(); this.stopTone = null;
     this._changed();
@@ -425,16 +430,18 @@ export class CallManager {
     const pl = this.getPlayers()[idx];
     const hasRemote = !isLocal && this.remoteStreams.has(pl?.peerId);
     const showVideo = this.video && (isLocal ? (this.stream && this.camOn) : hasRemote);
+    const mirror = isLocal ? this.facing === 'user' : (this.remoteFacing.get(pl?.peerId) ?? 'user') === 'user';
     const ringing = this.state === 'ringing' || this.state === 'calling';
     return `<div class="call-tile" data-tile-idx="${idx}">
       ${showVideo
-        ? `<video autoplay playsinline muted ${isLocal ? 'class="mirror" data-local-video' : `data-remote-video="${esc(pl.peerId)}"`}
+        ? `<video autoplay playsinline muted ${isLocal ? `class="${mirror ? 'mirror' : ''}" data-local-video` : `class="${mirror ? 'mirror' : ''}" data-remote-video="${esc(pl.peerId)}"`}
              aria-label="${isLocal ? 'Your camera preview' : `${esc(name)} camera`}"></video>`
         : `<div class="call-avatar${ringing ? ' call-ring' : ''}" style="background:${GRADIENTS[idx % 4]}" aria-hidden="true">${esc((names[idx] ?? '?').trim()[0]?.toUpperCase() ?? '?')}</div>`}
       <span class="call-tile-name">${isLocal && this.muted ? '<span aria-label="You are muted">🔇</span>' : ''}${esc(name)}</span>
     </div>`;
   }
   render() {
+    try { window.GwadegnayeApp?.setCallActive?.(this.state === 'active' && this.video); } catch {}
     if (this.state === 'idle') {
       if (this.available?.participants.size) {
         const names = this._names();
@@ -444,7 +451,7 @@ export class CallManager {
           <button type="button" id="call-join" class="call-join-btn">Join call</button></div></div>`;
         this.root.querySelector('#call-join')?.addEventListener('click', async () => {
           try { await this.accept(this.available.video);
-            this.sendSignal({type: 'call-accepted', from: this.myIdx});
+            this.sendSignal({type: 'call-accepted', from: this.myIdx, facing: this.facing});
           } catch { this._flash('Allow microphone/camera'); this._teardown(); this.render(); }
         });
         return;
@@ -556,7 +563,8 @@ export class CallManager {
           ${others.length === 0 && this.state !== 'ringing' ? this._tile(this.myIdx, true, names) : ''}
         </div>
         ${this.video && this.stream && this.state !== 'ringing' && !showLocalTile && this.camOn
-          ? '<video autoplay playsinline muted data-local-video class="call-pip" aria-label="Your camera preview"></video>' : ''}
+          ? `<video autoplay playsinline muted data-local-video class="call-pip${this.facing === 'user' ? ' mirror' : ''}" aria-label="Your camera preview"></video>` : ''}
+        ${this.pipFloating && others.length ? `<div class="call-float-pip" id="call-float-pip"><video autoplay playsinline muted data-remote-video="${esc(this.getPlayers()[others[0]]?.peerId)}" class="${(this.remoteFacing.get(this.getPlayers()[others[0]]?.peerId) ?? 'user') === 'user' ? 'mirror' : ''}"></video><button type="button" id="call-float-close" aria-label="Close picture in picture">×</button></div>` : ''}
         <div class="call-controls">${controls}</div>
       </div>`;
     }
@@ -606,21 +614,33 @@ export class CallManager {
           .find(s => s.track?.kind === 'video')?.replaceTrack(track).catch(() => {}));
         if (old) { this.stream.removeTrack(old); old.stop(); }
         this.stream.addTrack(track);
+        this.sendSignal({type:'call-facing', from:this.myIdx, facing:this.facing});
         this.render();
       } catch { /* flip is best-effort */ }
     });
-    q('#call-pip')?.addEventListener('click', () => {
-      const el = this.root.querySelector('[data-remote-video]');
+    q('#call-float-close')?.addEventListener('click', () => { this.pipFloating=false; this.render(); });
+    q('#call-pip')?.addEventListener('click', async () => {
+      // APK: native Android PiP (WebView has no element PiP). Web: element
+      // PiP. Fallback: in-app floating video so the button always works,
+      // including on 1.1.1 APKs that only sync these website files.
       try {
-        if (document.pictureInPictureElement) document.exitPictureInPicture();
-        else el?.requestPictureInPicture();
-      } catch { /* PiP is best-effort */ }
+        if (window.GwadegnayeApp?.enterPictureInPicture) {
+          window.GwadegnayeApp.setCallActive?.(true);
+          if (window.GwadegnayeApp.enterPictureInPicture()) return;
+        }
+      } catch {}
+      const el = this.root.querySelector('.call-tile [data-remote-video]');
+      try {
+        if (document.pictureInPictureElement) { await document.exitPictureInPicture(); return; }
+        if (el?.requestPictureInPicture && document.pictureInPictureEnabled) { await el.requestPictureInPicture(); return; }
+      } catch {}
+      this.pipFloating = !this.pipFloating; this.render();
     });
     q('#call-accept')?.addEventListener('click', async () => {
       this.stopTone?.(); this.stopTone = null;
       try {
         await this.accept(this.video);
-        this.sendSignal({type: 'call-accepted', from: this.myIdx});
+        this.sendSignal({type: 'call-accepted', from: this.myIdx, facing: this.facing});
       } catch { this._flash('Allow microphone/camera'); this._teardown(); this.render(); }
     });
     q('#call-decline')?.addEventListener('click', () => {
